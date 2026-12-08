@@ -8,7 +8,6 @@ import { evaluateCleanupModel, redactCleanupSecrets } from '../../scripts/vocab-
 import { LLM_MODEL_LIST } from '../../src/lib/modelRegistry';
 // Fork：模型數由清單算，fork 多出的 OpenRouter／Claude 5.5 模型也算在內（每模型 3 批）
 const ALL_MODEL_CALLS = LLM_MODEL_LIST.length * 3;
-const FOUR_KEY_MODEL_CALLS = LLM_MODEL_LIST.filter((m) => ['groq', 'gemini', 'openai', 'anthropic'].includes(m.providerId)).length * 3;
 const labels = [1,2,3,4].map(i=>({term:`片${i}`,label:'fragment'})).concat([{term:'留',label:'keep'},{term:'常',label:'common'}]);
 it('門檻每條獨立阻塞，common 誤判另列；重複不重計',()=>{
  const score=(terms=['片1','片2','片3'],founder: string[]=[],format=0,request=0)=>evaluateCleanupModel(labels,terms,founder,format,request);
@@ -38,7 +37,7 @@ it('CLI 正式載入、唯讀副本、所有模型、原始回應與失敗統計
   fs.writeFileSync(preload,`let calls=0; globalThis.fetch=async (url,init)=>{calls++; if(process.env.FAIL_NETWORK) throw new Error('意外網路'); const b=JSON.parse(init.body); if((b.generationConfig?.maxOutputTokens ?? b.max_completion_tokens ?? b.max_tokens)!==8192) throw new Error('tokens'); const prompt=b.system_instruction?.parts[0].text ?? b.system ?? b.messages[0].content; if(!prompt.includes('不確定就不要列')) throw new Error('prompt'); const terms=JSON.parse(b.messages?.at(-1).content ?? b.contents.at(-1).parts[0].text); if(terms.length>100 || terms.includes('手動') || terms.includes('test.md') || terms.some(t=>t.startsWith('排除'))) throw new Error('候選或分批錯誤'); if(process.env.CASE==='error') throw new Error('offline test-key'); if(process.env.CASE==='http') return new Response('test-key',{status:429}); if(process.env.CASE==='invalid') return Response.json({choices:[{message:{content:'test-key'}}]}); const content=JSON.stringify({common:[],fragment:process.env.CASE==='fragments'?(terms.includes('合成專名')?['合成專名']:terms.filter(t=>['Teleg','幫我把這個','然後那個是'].includes(t))):[]}); return Response.json(url.includes('googleapis')?{candidates:[{content:{parts:[{text:content}]}}]}:url.includes('anthropic')?{content:[{type:'text',text:content}]}:{choices:[{message:{content}}],echo:'test-key',echoTerm:terms[0]});};`);
   const labelSet=path.join(dir,'label-set.json');
   fs.writeFileSync(labelSet,JSON.stringify({labels:[{term:'inside',label:'common'},{term:'Teleg',label:'fragment'},{term:'幫我把這個',label:'fragment'},{term:'然後那個是',label:'fragment'},{term:'Anthrop',label:'fragment'},{term:'合成品牌',label:'keep'}]}));
-  const env={...process.env,CLEANUP_LABEL_SET:labelSet,CLEANUP_MODELS_OUT:path.join(dir,'out'),CLEANUP_VOCAB_DB:`file:${db}?immutable=1`,SAYIT_KEY_GROQ:'test-key',SAYIT_KEY_GEMINI:'',SAYIT_KEY_OPENAI:'',SAYIT_KEY_ANTHROPIC:''};
+  const env={...process.env,CLEANUP_LABEL_SET:labelSet,CLEANUP_MODELS_OUT:path.join(dir,'out'),CLEANUP_VOCAB_DB:`file:${db}?immutable=1`,SAYIT_KEY_GROQ:'test-key',SAYIT_KEY_GEMINI:'',SAYIT_KEY_OPENAI:'',SAYIT_KEY_ANTHROPIC:'',SAYIT_KEY_OPENROUTER:''};
   const run=(args: string[]=[],extra={})=>spawnSync(process.execPath,['--import',preload,'scripts/vocab-benchmark/cleanup-models.mjs',...args],{env:{...env,...extra},encoding:'utf8'});
   let result=run(['--dry-run'],{FAIL_NETWORK:'1'});
   expect(result.status,result.stderr).toBe(0);expect(result.stdout).toContain('實際呼叫 0 次');expect(result.stdout).toContain(`備妥全部金鑰後 ${ALL_MODEL_CALLS} 次`);expect(result.stdout).toContain('未測：沒有金鑰');expect(fs.existsSync(env.CLEANUP_MODELS_OUT)).toBe(false);
@@ -52,10 +51,10 @@ it('CLI 正式載入、唯讀副本、所有模型、原始回應與失敗統計
    expect(summary.results[0]).toMatchObject({formatFailures:format,requestFailures:request,passed:false});
    if(mode!=='invalid') {const err=fs.readFileSync(path.join(env.CLEANUP_MODELS_OUT,'qwen_qwen3.8-27b/1-label.error.txt'),'utf8');expect(err).not.toContain('test-key');expect(err).toMatch(/offline|rateLimited/);}
   }
-  result=run([],{SAYIT_KEY_GEMINI:'test-key',SAYIT_KEY_OPENAI:'test-key',SAYIT_KEY_ANTHROPIC:'test-key'});
+  result=run([],{SAYIT_KEY_GEMINI:'test-key',SAYIT_KEY_OPENAI:'test-key',SAYIT_KEY_ANTHROPIC:'test-key',SAYIT_KEY_OPENROUTER:'test-key'});
   expect(result.status,result.stderr).toBe(0);
   summary=JSON.parse(fs.readFileSync(path.join(env.CLEANUP_MODELS_OUT,'summary.json'),'utf8'));
-  expect(summary.calls).toBe(FOUR_KEY_MODEL_CALLS);expect(summary.results.every(row=>row.formatFailures===0 && row.requestFailures===0)).toBe(true);
+  expect(summary.calls).toBe(ALL_MODEL_CALLS);expect(summary.results.every(row=>row.formatFailures===0 && row.requestFailures===0)).toBe(true);
   const resultFile=JSON.parse(fs.readFileSync(path.join(env.CLEANUP_MODELS_OUT,'gemini-3.5-flash-lite/result.json'),'utf8'));
   expect(resultFile.status).toBe('已測');expect(result.stdout).not.toContain('合成專名');
   result=run([],{CASE:'fragments'});expect(result.status,result.stderr).toBe(0);

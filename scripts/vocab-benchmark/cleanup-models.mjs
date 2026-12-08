@@ -56,7 +56,7 @@ async function runCleanupModels() {
     for (let i = 0; i < terms.length; i += 100) batches.push({ dataset, terms: terms.slice(i, i + 100) });
   }
   const dryRun = process.argv.includes('--dry-run');
-  const keys = ['GROQ', 'GEMINI', 'OPENAI', 'ANTHROPIC'].map((provider) => process.env[`SAYIT_KEY_${provider}`]).filter(Boolean);
+  const keys = ['GROQ', 'GEMINI', 'OPENAI', 'ANTHROPIC', 'OPENROUTER'].map((provider) => process.env[`SAYIT_KEY_${provider}`]).filter(Boolean);
   const redact = (text) => redactCleanupSecrets(text, keys);
   const results = [];
   if (!dryRun) fs.mkdirSync(out, { recursive: true });
