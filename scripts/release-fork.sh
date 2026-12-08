@@ -38,6 +38,12 @@ NOTES="${2:-SayIt Fork v$VERSION}"
 
 cd "$(git rev-parse --show-toplevel)"
 
+# Homebrew's rustup keeps cargo outside the default PATH.
+if ! command -v cargo >/dev/null && [[ -x /opt/homebrew/opt/rustup/bin/cargo ]]; then
+  export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+fi
+command -v cargo >/dev/null || die "cargo is not on PATH"
+
 # ── Checks before anything changes ─────────────────────────
 [[ "$(git branch --show-current)" == "main" ]] || die "not on main"
 [[ -z "$(git status --porcelain)" ]] || die "the tree is not clean"
