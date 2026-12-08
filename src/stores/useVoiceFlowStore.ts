@@ -121,6 +121,8 @@ function isWindowsPlatform(): boolean {
 
 export const useVoiceFlowStore = defineStore("voice-flow", () => {
   const status = ref<HudStatus>("idle");
+  /** Fork：HUD 所在螢幕的瀏海寬度（pt），由 get_hud_target_position 提供 */
+  const hudNotchWidth = ref<number | null>(null);
   const message = ref("");
   const isRecording = ref<boolean>(false);
   const recordingElapsedSeconds = ref<number>(0);
@@ -275,6 +277,7 @@ export const useVoiceFlowStore = defineStore("voice-flow", () => {
       const position = await invoke<HudTargetPosition>(
         "get_hud_target_position",
       );
+      hudNotchWidth.value = position.notchWidth ?? null;
       if (position.monitorKey !== lastMonitorKey) {
         lastMonitorKey = position.monitorKey;
         await getAppWindow().setPosition(
@@ -2215,6 +2218,7 @@ export const useVoiceFlowStore = defineStore("voice-flow", () => {
   }
 
   return {
+    hudNotchWidth,
     status,
     message,
     recordingElapsedSeconds,

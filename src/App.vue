@@ -136,6 +136,7 @@ onUnmounted(() => {
       :prompt-mode-label="promptModeLabel"
       :mode-switch-label="voiceFlowStore.modeSwitchLabel"
       :is-edit-mode="voiceFlowStore.isEditMode"
+      :notch-width="voiceFlowStore.hudNotchWidth"
       @retry="handleRetry"
     />
   </div>

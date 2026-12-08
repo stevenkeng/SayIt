@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computeNotchLayout, DEFAULT_HUD_WIDTH } from "../lib/notchLayout";
 import { computed, ref, watch, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -38,6 +39,8 @@ const props = defineProps<{
   pastedCharacterCount: number;
   pasteUnenhancedReason?: string | null;
   isRetryInRecordsHintVisible: boolean;
+  /** Fork：目前螢幕的瀏海寬度（pt）；沒有瀏海為 null */
+  notchWidth?: number | null;
 }>();
 
 defineEmits<{
@@ -118,8 +121,14 @@ const isExpandedMode = computed(
     processingLabel.value !== "",
 );
 
+const notchLayout = computed(() => computeNotchLayout(props.notchWidth));
+
 const notchStyle = computed(() => {
   let params = NOTCH_SHAPE_OVERRIDES[visualMode.value] ?? DEFAULT_NOTCH_SHAPE;
+  // Fork：預設與模式切換的形狀加上「實際瀏海比 40px 多出的寬度」；收合動畫維持原寬
+  if (visualMode.value !== "collapsing") {
+    params = { ...params, width: params.width + notchLayout.value.hudWidth - DEFAULT_HUD_WIDTH };
+  }
   if (isExpandedMode.value) {
     params = { ...params, height: ERROR_WITH_MESSAGE_HEIGHT };
   }
@@ -127,6 +136,7 @@ const notchStyle = computed(() => {
     width: `${params.width}px`,
     height: `${params.height}px`,
     clipPath: buildNotchPath(params),
+    "--notch-camera-gap": `${notchLayout.value.cameraGap}px`,
   };
 });
 
@@ -587,7 +597,7 @@ html.dark .notch-wrapper {
 }
 
 .notch-camera-gap {
-  width: 40px;
+  width: var(--notch-camera-gap, 40px);
   flex-shrink: 0;
 }
 
