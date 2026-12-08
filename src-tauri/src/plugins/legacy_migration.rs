@@ -21,12 +21,22 @@ pub enum MigrationResult {
 /// 只有正式打包（非 debug）且識別碼為正式值時才搬：`pnpm tauri dev` 的識別碼也是
 /// `tw.jackle.sayit`，若在 dev 搬了，之後正式更新會因新資料夾已有資料而跳過、用到舊快照。
 /// 鑰匙圈實驗打包（`sayit_keychain_exp`）走 release 設定、識別碼相同，呼叫端一併排除。
+/// 每個會搬資料的身分，對應它的舊資料夾名稱（也是舊 App 的 bundle id）。
+/// Fork：`io.github.stevenkeng.sayit` 第一次啟動時，從上游 App（`tw.jackle.sayit`）複製資料。
+fn legacy_identity(identifier: &str) -> Option<&'static str> {
+    match identifier {
+        "tw.jackle.sayit" => Some("com.sayit.app"),
+        "io.github.stevenkeng.sayit" => Some("tw.jackle.sayit"),
+        _ => None,
+    }
+}
+
 fn migrate_for_identifier(
     identifier: &str,
     is_release_build: bool,
     migrate: impl FnOnce() -> MigrationResult,
 ) -> MigrationResult {
-    if is_release_build && identifier == "tw.jackle.sayit" {
+    if is_release_build && legacy_identity(identifier).is_some() {
         migrate()
     } else {
         MigrationResult::SkippedIdentifier(identifier.into())
@@ -137,10 +147,13 @@ fn migrate_legacy(legacy: &Path, target: &Path) -> MigrationResult {
 
 /// 只接受目前 macOS app_data_dir 同層的舊 recordings 根目錄，不改其他路徑。
 pub fn resolve_recording_path(path: &Path, app_data: &Path) -> PathBuf {
-    let legacy_recordings = app_data.with_file_name("com.sayit.app").join("recordings");
-    if path.parent() == Some(legacy_recordings.as_path()) {
-        if let Some(name) = path.file_name() {
-            return app_data.join("recordings").join(name);
+    // Fork：從上游 App 複製來的記錄，錄音路徑指向 tw.jackle.sayit
+    for legacy_name in ["com.sayit.app", "tw.jackle.sayit"] {
+        let legacy_recordings = app_data.with_file_name(legacy_name).join("recordings");
+        if path.parent() == Some(legacy_recordings.as_path()) {
+            if let Some(name) = path.file_name() {
+                return app_data.join("recordings").join(name);
+            }
         }
     }
     path.to_path_buf()
@@ -188,10 +201,10 @@ unsafe fn ns_string(text: &str) -> *mut Object {
     msg_send![string, autorelease]
 }
 
-fn legacy_applications() -> Vec<StrongPtr> {
+fn legacy_applications(bundle_id: &str) -> Vec<StrongPtr> {
     unsafe {
         let pool: *mut Object = msg_send![class!(NSAutoreleasePool), new];
-        let apps: *mut Object = msg_send![class!(NSRunningApplication), runningApplicationsWithBundleIdentifier: ns_string("com.sayit.app")];
+        let apps: *mut Object = msg_send![class!(NSRunningApplication), runningApplicationsWithBundleIdentifier: ns_string(bundle_id)];
         let count: usize = msg_send![apps, count];
         let retained = (0..count)
             .map(|index| {
@@ -260,6 +273,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 &app.config().identifier,
                 !cfg!(debug_assertions) && !cfg!(sayit_keychain_exp),
                 || {
+                    let legacy_name =
+                        legacy_identity(&app.config().identifier).unwrap_or("com.sayit.app");
                     let mut applications = None;
                     retry_migration(
                         |wait| {
@@ -267,14 +282,14 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                                 .path()
                                 .app_data_dir()
                                 .map_err(|error| error.to_string())?;
-                            let legacy = target.with_file_name("com.sayit.app");
+                            let legacy = target.with_file_name(legacy_name);
                             migrate_when_stopped(
                                 &legacy,
                                 &target,
                                 wait,
                                 || {
                                     applications
-                                        .get_or_insert_with(legacy_applications)
+                                        .get_or_insert_with(|| legacy_applications(legacy_name))
                                         .iter()
                                         .any(|app| unsafe {
                                             let terminated: objc::runtime::BOOL =
@@ -682,6 +697,41 @@ mod tests {
             ),
             Ok(MigrationResult::SkippedMarker)
         );
+    }
+
+    #[test]
+    fn fork_identifier_migrates_from_upstream_app() {
+        assert_eq!(
+            legacy_identity("io.github.stevenkeng.sayit"),
+            Some("tw.jackle.sayit")
+        );
+        assert_eq!(legacy_identity("tw.jackle.sayit"), Some("com.sayit.app"));
+        assert_eq!(legacy_identity("io.github.stevenkeng.sayit.dev"), None);
+        assert_eq!(
+            migrate_for_identifier("io.github.stevenkeng.sayit", false, || panic!(
+                "dev 版不得搬正式資料"
+            )),
+            MigrationResult::SkippedIdentifier("io.github.stevenkeng.sayit".into())
+        );
+        assert_eq!(
+            migrate_for_identifier("io.github.stevenkeng.sayit", true, || {
+                MigrationResult::SkippedNoLegacy
+            }),
+            MigrationResult::SkippedNoLegacy
+        );
+    }
+
+    #[test]
+    fn fork_rewrites_upstream_recording_path() {
+        let root = std::env::temp_dir().join("sayit-fork-recording-path");
+        let app_data = root.join("io.github.stevenkeng.sayit");
+        let upstream = root.join("tw.jackle.sayit/recordings/a.wav");
+        assert_eq!(
+            resolve_recording_path(&upstream, &app_data),
+            app_data.join("recordings/a.wav")
+        );
+        let nested = root.join("tw.jackle.sayit/recordings/x/a.wav");
+        assert_eq!(resolve_recording_path(&nested, &app_data), nested);
     }
 
     #[test]
