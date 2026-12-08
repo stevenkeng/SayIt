@@ -16,7 +16,8 @@ export function useQuotaSummary() {
 
   // 付費偵測依 LLM provider id：openai / anthropic 為計費方案（無免費額度）；
   // groq / gemini 提供免費額度。Whisper 目前僅 Groq，一律視為免費額度。
-  const isPaidWhisperProvider = computed(() => false);
+  // Fork：OpenRouter／Deepgram 語音轉錄沒有免費額度，視為付費
+  const isPaidWhisperProvider = computed(() => (settingsStore.selectedSttProviderId ?? "groq") !== "groq");
 
   const isPaidLlmProvider = computed(() => {
     const providerId = settingsStore.selectedLlmProviderId;
