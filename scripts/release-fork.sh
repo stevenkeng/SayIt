@@ -98,8 +98,8 @@ PY
 
 # ── Signing keychain: in the search list, no auto-lock, unlocked ──
 security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
-security set-keychain-settings "$KEYCHAIN"
 security unlock-keychain -p "$(cat "$CONFIG_DIR/signing/keychain-password")" "$KEYCHAIN"
+security set-keychain-settings "$KEYCHAIN"
 
 # ── Build (.app and updater archive; the DMG is made below with hdiutil,
 #    because Tauri's DMG step needs Finder and fails over ssh) ──
