@@ -48,7 +48,7 @@ command -v cargo >/dev/null || die "cargo is not on PATH"
 [[ "$(git branch --show-current)" == "main" ]] || die "not on main"
 [[ -z "$(git status --porcelain)" ]] || die "the tree is not clean"
 [[ "$(git remote get-url --push origin)" == *"stevenkeng/SayIt"* ]] || die "origin does not push to $REPO"
-if git remote | grep -qx upstream; then
+if [[ "$(git remote)" == *upstream* ]]; then
   [[ "$(git remote get-url --push upstream)" == "DISABLED_no_push_to_upstream" ]] || die "upstream must not have a push URL"
 fi
 git fetch -q origin
@@ -57,10 +57,26 @@ git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null && die "tag v$VERSION
 git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null 2>&1 && die "tag v$VERSION exists on origin"
 gh auth status >/dev/null 2>&1 || die "gh is not signed in"
 
-# Privacy: no crash reporting in fork builds. Sentry turns on only when a DSN is set at build time.
-if env | grep -qi "^[A-Z_]*SENTRY[A-Z_]*="; then
-  die "a SENTRY variable is set in the environment: unset it"
+# The updater installs a release only when its version is greater than the installed one.
+LATEST_TAG="$(gh release view --repo "$REPO" --json tagName --jq .tagName 2>/dev/null || true)"
+if [[ -n "$LATEST_TAG" ]]; then
+  python3 - "$LATEST_TAG" "v$VERSION" <<'PY' || die "v$VERSION is not greater than the latest release $LATEST_TAG"
+import re, sys
+def key(tag):
+    m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)-fork\.(\d+)", tag)
+    if not m:
+        sys.exit(f"cannot read the version in {tag}")
+    return tuple(int(part) for part in m.groups())
+sys.exit(0 if key(sys.argv[2]) > key(sys.argv[1]) else 1)
+PY
 fi
+
+# Privacy: no crash reporting in fork builds. Sentry turns on only when a DSN is set at build time.
+for name in $(compgen -e); do
+  if [[ "$name" == *SENTRY* || "$name" == *sentry* ]]; then
+    die "$name is set in the environment: unset it"
+  fi
+done
 for env_file in .env*; do
   if [[ -f "$env_file" ]] && grep -qi "SENTRY" "$env_file"; then
     die "$env_file mentions SENTRY: remove it"
@@ -118,14 +134,40 @@ TARBALL="$APP.tar.gz"
 
 # ── Verify the build ───────────────────────────────────────
 codesign --verify --deep --strict "$APP" || die "signature does not verify"
-codesign -dvv "$APP" 2>&1 | grep -q "Authority=$IDENTITY" || die "not signed by $IDENTITY"
+SIGNATURE_INFO="$(codesign -dvv "$APP" 2>&1)"
+[[ "$SIGNATURE_INFO" == *"Authority=$IDENTITY"* ]] || die "not signed by $IDENTITY"
+# macOS keeps API keys and permissions for the app that matches this requirement. It must stay
+# the same in every release, or the user enters the keys and grants the permissions again.
+CERT_SHA1="$(openssl x509 -in "$CONFIG_DIR/signing/cert.pem" -outform DER | shasum -a 1 | cut -d' ' -f1)"
+REQUIREMENT="$(codesign -dr - "$APP" 2>&1)"
+[[ "$REQUIREMENT" == *"identifier \"$BUNDLE_ID\" and certificate leaf = H\"$CERT_SHA1\""* ]] \
+  || die "the designated requirement changed: $REQUIREMENT"
 [[ "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")" == "$BUNDLE_ID" ]] || die "wrong bundle id"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" == "$VERSION" ]] || die "wrong version in Info.plist"
 # The frontend is compressed inside the binary: check the uncompressed Vite output too.
 if grep -rqaE "ingest(\.[a-z]+)?\.sentry\.io|[0-9a-f]{32}@[a-z0-9.-]*sentry" dist "$APP/Contents/MacOS"; then
   die "a Sentry DSN is in the build"
 fi
-echo "✓ signed, bundle id, version, no Sentry DSN"
+# The updater settings are compiled into the binary: they must be the fork's, never upstream's.
+read -r UPDATE_URL UPDATE_PUBKEY < <(python3 -c '
+import json, sys
+updater = json.load(open(sys.argv[1]))["plugins"]["updater"]
+print(updater["endpoints"][0], updater["pubkey"])' "$RELEASE_CONFIG")
+[[ "$UPDATE_URL" == "https://github.com/$REPO/releases/latest/download/latest.json" ]] || die "wrong update URL in $RELEASE_CONFIG"
+BINARY="$APP/Contents/MacOS/sayit"
+grep -qaF "$UPDATE_URL" "$BINARY" || die "the binary does not contain the fork update URL"
+grep -qaF "$UPDATE_PUBKEY" "$BINARY" || die "the binary does not contain the fork update public key"
+if grep -qaF "chenjackle45/SayIt/releases" "$BINARY"; then
+  die "the binary contains the upstream update URL"
+fi
+# The installed app accepts the update only when this public key verifies the archive.
+VERIFY_DIR="$OUT/verify"
+mkdir "$VERIFY_DIR"
+printf '%s' "$UPDATE_PUBKEY" | base64 -D > "$VERIFY_DIR/updater.pub"
+base64 -D < "$TARBALL.sig" > "$VERIFY_DIR/archive.minisig"
+minisign -Vq -p "$VERIFY_DIR/updater.pub" -m "$TARBALL" -x "$VERIFY_DIR/archive.minisig" \
+  || die "the update signature does not verify with the public key in the app"
+echo "✓ signed, designated requirement, bundle id, version, update URL and key, update signature, no Sentry DSN"
 
 # ── Release assets ─────────────────────────────────────────
 ASSET_TARBALL="SayIt-Fork_${VERSION}_aarch64.app.tar.gz"

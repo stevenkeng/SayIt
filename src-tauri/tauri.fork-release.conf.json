@@ -1,8 +1,18 @@
 {
+  "productName": "SayIt Fork",
   "version": "0.22.0-fork.0",
+  "identifier": "io.github.stevenkeng.sayit",
   "bundle": {
     "macOS": {
       "bundleVersion": "0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/stevenkeng/SayIt/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUzNTUxNDc1Qjg2OTJBNjcKUldSbkttbTRkUlJWNDlaMnI4MjkraEVYZmRDeWNySHZlanhPTHRtMEZML3hOMWp1eGdpa0hSeGYK"
     }
   }
 }

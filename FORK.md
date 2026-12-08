@@ -41,12 +41,32 @@ git push origin main
 The `upstream` remote has no push URL (`DISABLED_no_push_to_upstream`), so a push cannot reach
 the upstream repository.
 
+What a merge must not change. `tests/unit/fork-identity.test.ts` fails when one of them changes:
+keep the fork value, not the upstream value.
+
+- The bundle id `io.github.stevenkeng.sayit` and the name "SayIt Fork".
+- The updater URL (this repository's `latest.json`) and the updater public key.
+- The keychain service names in `src-tauri/src/api_key/native.rs`.
+
+`src-tauri/tauri.fork-release.conf.json` also holds the bundle id, the name and the updater
+settings, and the release build applies it last. So a merge that changes `tauri.conf.json` still
+gives a release with the fork values.
+
 ## Release
 
 On the Mac mini: `scripts/release-fork.sh X.Y.Z-fork.N "notes"`. Use the upstream version for
 X.Y.Z and count N up from 1 for each fork release of that version. The script builds, signs and
 checks the bundle, then commits the version, tags, and publishes the release with `latest.json`
 for the updater.
+
+Before it publishes, the script stops when one of these is wrong:
+
+- The version is not greater than the latest release. The updater installs only a greater
+  version.
+- The designated requirement is not "the bundle id and this certificate". macOS keeps the API
+  keys and the permissions for the app that matches it.
+- The binary does not contain the fork updater URL and public key, or contains the upstream URL.
+- The updater signature of the archive does not verify with the public key in the app.
 
 The fork version is only in `src-tauri/tauri.fork-release.conf.json`. `tauri.conf.json` and
 `package.json` keep the upstream version, so a merge from upstream does not conflict on it.
