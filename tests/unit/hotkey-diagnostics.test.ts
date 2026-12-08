@@ -45,7 +45,7 @@ describe("useHotkeyDiagnostics（gh-30 一鍵回報）", () => {
   it("[P0] URL 在預算內時不丟行，且是完整編碼後的長度", () => {
     const { url, droppedLines } = buildGitHubIssueUrl(base);
     expect(droppedLines).toBe(0);
-    expect(url.startsWith("https://github.com/chenjackle45/SayIt/issues/new?title=")).toBe(true);
+    expect(url.startsWith("https://github.com/stevenkeng/SayIt/issues/new?title=")).toBe(true);
     expect(url).toContain(encodeURIComponent("Failure: timeout"));
     expect(url.length).toBeLessThanOrEqual(8000);
   });

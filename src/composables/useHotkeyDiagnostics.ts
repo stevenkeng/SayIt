@@ -24,7 +24,8 @@ export interface HotkeyDiagnosticsInput {
 }
 
 export const ISSUE_URL_BUDGET_CHARS = 8000;
-const ISSUES_NEW_URL = "https://github.com/chenjackle45/SayIt/issues/new";
+// Fork：問題回報到 fork，不要送到上游作者
+const ISSUES_NEW_URL = "https://github.com/stevenkeng/SayIt/issues/new";
 
 /** 從 userAgent 取平台摘要，不放整串 UA */
 export function summarizePlatform(userAgent: string): string {

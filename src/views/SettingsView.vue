@@ -1178,7 +1178,7 @@ onBeforeUnmount(() => {
             <Github class="size-4" />
             <span>{{ $t("settings.about.sourceCode") }}</span>
           </a>
-          <a href="https://github.com/chenjackle45/SayIt/issues" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-link transition-colors">
+          <a href="https://github.com/stevenkeng/SayIt/issues" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-link transition-colors">
             <CircleAlert class="size-4" />
             <span>{{ $t("settings.about.reportIssue") }}</span>
           </a>
