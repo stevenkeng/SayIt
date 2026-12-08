@@ -5,6 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { evaluateCleanupModel, redactCleanupSecrets } from '../../scripts/vocab-benchmark/cleanup-models.mjs';
+import { LLM_MODEL_LIST } from '../../src/lib/modelRegistry';
+// Fork：模型數由清單算，fork 多出的 OpenRouter／Claude 5.5 模型也算在內（每模型 3 批）
+const ALL_MODEL_CALLS = LLM_MODEL_LIST.length * 3;
+const FOUR_KEY_MODEL_CALLS = LLM_MODEL_LIST.filter((m) => ['groq', 'gemini', 'openai', 'anthropic'].includes(m.providerId)).length * 3;
 const labels = [1,2,3,4].map(i=>({term:`片${i}`,label:'fragment'})).concat([{term:'留',label:'keep'},{term:'常',label:'common'}]);
 it('門檻每條獨立阻塞，common 誤判另列；重複不重計',()=>{
  const score=(terms=['片1','片2','片3'],founder: string[]=[],format=0,request=0)=>evaluateCleanupModel(labels,terms,founder,format,request);
@@ -37,7 +41,7 @@ it('CLI 正式載入、唯讀副本、所有模型、原始回應與失敗統計
   const env={...process.env,CLEANUP_LABEL_SET:labelSet,CLEANUP_MODELS_OUT:path.join(dir,'out'),CLEANUP_VOCAB_DB:`file:${db}?immutable=1`,SAYIT_KEY_GROQ:'test-key',SAYIT_KEY_GEMINI:'',SAYIT_KEY_OPENAI:'',SAYIT_KEY_ANTHROPIC:''};
   const run=(args: string[]=[],extra={})=>spawnSync(process.execPath,['--import',preload,'scripts/vocab-benchmark/cleanup-models.mjs',...args],{env:{...env,...extra},encoding:'utf8'});
   let result=run(['--dry-run'],{FAIL_NETWORK:'1'});
-  expect(result.status,result.stderr).toBe(0);expect(result.stdout).toContain('實際呼叫 0 次');expect(result.stdout).toContain('備妥全部金鑰後 27 次');expect(result.stdout).toContain('未測：沒有金鑰');expect(fs.existsSync(env.CLEANUP_MODELS_OUT)).toBe(false);
+  expect(result.status,result.stderr).toBe(0);expect(result.stdout).toContain('實際呼叫 0 次');expect(result.stdout).toContain(`備妥全部金鑰後 ${ALL_MODEL_CALLS} 次`);expect(result.stdout).toContain('未測：沒有金鑰');expect(fs.existsSync(env.CLEANUP_MODELS_OUT)).toBe(false);
   result=run();expect(result.status,result.stderr).toBe(0);
   let summary=JSON.parse(fs.readFileSync(path.join(env.CLEANUP_MODELS_OUT,'summary.json'),'utf8'));
   expect(summary.calls).toBe(9);expect(summary.results).toHaveLength(9);expect(summary.results[0]).toMatchObject({formatFailures:0,requestFailures:0,hits:0,passed:false});
@@ -51,7 +55,7 @@ it('CLI 正式載入、唯讀副本、所有模型、原始回應與失敗統計
   result=run([],{SAYIT_KEY_GEMINI:'test-key',SAYIT_KEY_OPENAI:'test-key',SAYIT_KEY_ANTHROPIC:'test-key'});
   expect(result.status,result.stderr).toBe(0);
   summary=JSON.parse(fs.readFileSync(path.join(env.CLEANUP_MODELS_OUT,'summary.json'),'utf8'));
-  expect(summary.calls).toBe(27);expect(summary.results.every(row=>row.formatFailures===0 && row.requestFailures===0)).toBe(true);
+  expect(summary.calls).toBe(FOUR_KEY_MODEL_CALLS);expect(summary.results.every(row=>row.formatFailures===0 && row.requestFailures===0)).toBe(true);
   const resultFile=JSON.parse(fs.readFileSync(path.join(env.CLEANUP_MODELS_OUT,'gemini-3.5-flash-lite/result.json'),'utf8'));
   expect(resultFile.status).toBe('已測');expect(result.stdout).not.toContain('合成專名');
   result=run([],{CASE:'fragments'});expect(result.status,result.stderr).toBe(0);

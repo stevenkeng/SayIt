@@ -1,0 +1,8 @@
+{
+  "version": "0.22.0-fork.0",
+  "bundle": {
+    "macOS": {
+      "bundleVersion": "0"
+    }
+  }
+}

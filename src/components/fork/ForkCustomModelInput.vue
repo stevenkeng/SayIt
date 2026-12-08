@@ -21,14 +21,14 @@ const modelInput = ref("");
 const errorMessage = ref("");
 
 function handleUse() {
-  const name = modelInput.value.trim();
+  const typed = modelInput.value.trim();
+  const name = (typed.startsWith(props.prefix) ? typed.slice(props.prefix.length) : typed).trim();
   if (name === "") {
     errorMessage.value = t("settings.fork.modelIdEmpty");
     return;
   }
   errorMessage.value = "";
-  const withoutPrefix = name.startsWith(props.prefix) ? name.slice(props.prefix.length) : name;
-  emit("use", `${props.prefix}${withoutPrefix}`);
+  emit("use", `${props.prefix}${name}`);
   modelInput.value = "";
 }
 </script>

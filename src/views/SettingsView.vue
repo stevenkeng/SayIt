@@ -47,11 +47,11 @@ import {
   getWhisperModelListByProvider,
   type LlmModelId,
   type LlmProviderId,
-  type SttProviderId,
   type WhisperModelId,
 } from "../lib/modelRegistry";
 import ForkProviderKeyField from "@/components/fork/ForkProviderKeyField.vue";
 import ForkCustomModelInput from "@/components/fork/ForkCustomModelInput.vue";
+import ForkSttProviderSection from "@/components/fork/ForkSttProviderSection.vue";
 import { LLM_PROVIDER_LIST, findProviderConfig } from "../lib/llmProvider";
 import {
   LANGUAGE_OPTIONS,
@@ -614,12 +614,6 @@ const providerModelList = computed(() => {
 });
 
 // ── Fork：語音轉文字服務（Groq／OpenRouter／Deepgram）──
-const STT_PROVIDER_OPTIONS: { id: SttProviderId; displayName: string }[] = [
-  { id: "groq", displayName: "Groq" },
-  { id: "openrouter", displayName: "OpenRouter" },
-  { id: "deepgram", displayName: "Deepgram" },
-];
-const DEEPGRAM_CONSOLE_URL = "https://console.deepgram.com/";
 
 const sttModelList = computed(() => {
   const list = getWhisperModelListByProvider(settingsStore.selectedSttProviderId);
@@ -630,15 +624,6 @@ const sttModelList = computed(() => {
 const showGroqKeySection = computed(
   () => settingsStore.selectedSttProviderId === "groq" || settingsStore.selectedLlmProviderId === "groq",
 );
-
-async function handleSttProviderChange(providerId: SttProviderId) {
-  try {
-    await settingsStore.saveSttProvider(providerId);
-    whisperModelFeedback.show("success", t("settings.model.whisperUpdated"));
-  } catch (err) {
-    whisperModelFeedback.show("error", extractErrorMessage(err));
-  }
-}
 
 async function handleWhisperModelChange(newId: WhisperModelId) {
   try {
@@ -1361,43 +1346,8 @@ onBeforeUnmount(() => {
         <CardTitle class="text-base">{{ $t("settings.stt.title") }}</CardTitle>
       </CardHeader>
       <CardContent class="space-y-5">
-        <!-- Fork：語音轉文字服務 -->
-        <div class="space-y-3">
-          <Label>{{ $t("settings.fork.sttProviderLabel") }}</Label>
-          <p class="text-xs text-muted-foreground">{{ $t("settings.fork.sttProviderDescription") }}</p>
-          <RadioGroup
-            :model-value="settingsStore.selectedSttProviderId"
-            class="grid grid-cols-3 gap-2"
-            @update:model-value="(v: unknown) => handleSttProviderChange(v as SttProviderId)"
-          >
-            <Label
-              v-for="provider in STT_PROVIDER_OPTIONS"
-              :key="provider.id"
-              :for="`stt-provider-${provider.id}`"
-              class="flex cursor-pointer items-center gap-2.5 rounded-md border border-border p-3 transition-colors"
-              :class="settingsStore.selectedSttProviderId === provider.id ? 'border-primary bg-primary/5' : 'hover:bg-muted/50'"
-            >
-              <RadioGroupItem :id="`stt-provider-${provider.id}`" :value="provider.id" class="!size-0 !border-0 !shadow-none overflow-hidden" />
-              <span class="text-sm font-medium">{{ provider.displayName }}</span>
-            </Label>
-          </RadioGroup>
-        </div>
-
-        <ForkProviderKeyField
-          v-if="settingsStore.selectedSttProviderId === 'openrouter'"
-          provider="openrouter"
-          display-name="OpenRouter"
-          placeholder="sk-or-..."
-          console-url="https://openrouter.ai/settings/keys"
-          :note="$t('settings.fork.openrouterKeyShared')"
-        />
-        <ForkProviderKeyField
-          v-else-if="settingsStore.selectedSttProviderId === 'deepgram'"
-          provider="deepgram"
-          display-name="Deepgram"
-          placeholder="..."
-          :console-url="DEEPGRAM_CONSOLE_URL"
-        />
+        <!-- Fork：語音轉文字服務與其金鑰 -->
+        <ForkSttProviderSection @feedback="(type, message) => whisperModelFeedback.show(type, message)" />
 
         <Separator v-if="showGroqKeySection && settingsStore.selectedSttProviderId !== 'groq'" />
 
@@ -1532,6 +1482,7 @@ onBeforeUnmount(() => {
             <p class="text-xs text-muted-foreground">{{ whisperModelDescription }}</p>
             <ForkCustomModelInput
               v-if="settingsStore.selectedSttProviderId !== 'groq'"
+              :key="`stt-custom-${settingsStore.selectedSttProviderId}`"
               input-id="stt-custom-model"
               :prefix="settingsStore.selectedSttProviderId === 'deepgram' ? DEEPGRAM_MODEL_PREFIX : OPENROUTER_MODEL_PREFIX"
               :placeholder="settingsStore.selectedSttProviderId === 'deepgram' ? $t('settings.fork.placeholderDeepgram') : $t('settings.fork.placeholderOpenrouterStt')"
@@ -1729,6 +1680,8 @@ onBeforeUnmount(() => {
 
         <ForkProviderKeyField
           v-else-if="settingsStore.selectedLlmProviderId === 'openrouter'"
+          key="llm-openrouter"
+          input-id="llm-openrouter-api-key"
           provider="openrouter"
           display-name="OpenRouter"
           placeholder="sk-or-..."

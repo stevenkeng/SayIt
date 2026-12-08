@@ -44,8 +44,12 @@ the upstream repository.
 ## Release
 
 On the Mac mini: `scripts/release-fork.sh X.Y.Z-fork.N "notes"`. Use the upstream version for
-X.Y.Z and count N up from 1 for each fork release of that version. The script bumps the version,
-builds, signs, checks the bundle and publishes the release with `latest.json` for the updater.
+X.Y.Z and count N up from 1 for each fork release of that version. The script builds, signs and
+checks the bundle, then commits the version, tags, and publishes the release with `latest.json`
+for the updater.
+
+The fork version is only in `src-tauri/tauri.fork-release.conf.json`. `tauri.conf.json` and
+`package.json` keep the upstream version, so a merge from upstream does not conflict on it.
 
 The secrets stay outside the repository, in `~/.config/sayit-fork/` on the mini (a copy is on
 the desktop): the updater key and the signing certificate. If the updater key is lost, installed

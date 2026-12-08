@@ -108,7 +108,6 @@ export interface LlmModelConfig extends BaseModelConfig {
 
 export interface WhisperModelConfig {
   id: WhisperModelId;
-  sttProviderId: SttProviderId;
   displayName: string;
   costPerHour: number;
   freeQuotaRpd: number;
@@ -360,7 +359,6 @@ function customOpenRouterLlmConfig(id: OpenRouterModelId): LlmModelConfig {
 export const WHISPER_MODEL_LIST: WhisperModelConfig[] = [
   {
     id: "whisper-large-v3",
-    sttProviderId: "groq",
     displayName: "Whisper Large V3",
     costPerHour: 0.111,
     freeQuotaRpd: 2_000,
@@ -369,7 +367,6 @@ export const WHISPER_MODEL_LIST: WhisperModelConfig[] = [
   },
   {
     id: "whisper-large-v3-turbo",
-    sttProviderId: "groq",
     displayName: "Whisper Large V3 Turbo",
     costPerHour: 0.04,
     freeQuotaRpd: 2_000,
@@ -377,24 +374,22 @@ export const WHISPER_MODEL_LIST: WhisperModelConfig[] = [
     isDefault: false,
   },
   // ── OpenRouter（slug 與每小時價格取自 /api/v1/models?output_modalities=transcription，2026-12-08）──
-  sttPreset("openrouter:openai/whisper-large-v3", "openrouter", "Whisper Large V3", 0.027, true),
-  sttPreset("openrouter:openai/gpt-4o-transcribe", "openrouter", "GPT-4o Transcribe", 0),
-  sttPreset("openrouter:deepgram/nova-3", "openrouter", "Deepgram Nova-3", 0.258),
-  sttPreset("openrouter:x-ai/grok-stt-2.0", "openrouter", "Grok STT 2.0", 0.1),
+  sttPreset("openrouter:openai/whisper-large-v3", "Whisper Large V3", 0.027, true),
+  sttPreset("openrouter:openai/gpt-4o-transcribe", "GPT-4o Transcribe", 0),
+  sttPreset("openrouter:deepgram/nova-3", "Deepgram Nova-3", 0.258),
+  sttPreset("openrouter:x-ai/grok-stt-2.0", "Grok STT 2.0", 0.1),
   // ── Deepgram 直連（自己的 Deepgram 金鑰與免費額度）──
-  sttPreset("deepgram:nova-3", "deepgram", "Nova-3", 0.258, true),
+  sttPreset("deepgram:nova-3", "Nova-3", 0.258, true),
 ];
 
 function sttPreset(
   id: OpenRouterModelId | DeepgramModelId,
-  sttProviderId: SttProviderId,
   displayName: string,
   costPerHour: number,
   isDefault = false,
 ): WhisperModelConfig {
   return {
     id,
-    sttProviderId,
     displayName,
     costPerHour,
     freeQuotaRpd: 0,
@@ -405,7 +400,7 @@ function sttPreset(
 
 /** 清單外的語音模型：價格未知，顯示 0 */
 function customSttConfig(id: OpenRouterModelId | DeepgramModelId): WhisperModelConfig {
-  return sttPreset(id, getSttProviderForModel(id), getApiModelName(id), 0);
+  return sttPreset(id, getApiModelName(id), 0);
 }
 
 // ── Lookup helpers ────────────────────────────────────────
@@ -428,7 +423,8 @@ export function findWhisperModelConfig(
 export function getWhisperModelListByProvider(
   sttProviderId: SttProviderId,
 ): WhisperModelConfig[] {
-  return WHISPER_MODEL_LIST.filter((m) => m.sttProviderId === sttProviderId);
+  // 服務由 id 前綴決定，上游的 Groq 項目不用改
+  return WHISPER_MODEL_LIST.filter((m) => getSttProviderForModel(m.id) === sttProviderId);
 }
 
 export function getDefaultWhisperModelIdForProvider(

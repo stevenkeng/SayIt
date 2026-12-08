@@ -46,7 +46,7 @@ describe("macOS 打包身分與遷移時機", () => {
     expect(capture).toContain("StrongPtr::retain(app)");
     expect(capture.indexOf("StrongPtr::retain(app)")).toBeLessThan(capture.indexOf("msg_send![pool, drain]"));
     const setup = source.slice(source.indexOf("pub fn init"), source.indexOf("#[cfg(test)]"));
-    expect(setup).toContain(".get_or_insert_with(legacy_applications)");
+    expect(setup).toContain(".get_or_insert_with(|| legacy_applications(legacy_name))");
     expect(setup).toContain("msg_send![**app, isTerminated]");
     expect(setup).toContain("terminated == objc::runtime::NO");
     expect(setup).toContain("run_wait_loop,");

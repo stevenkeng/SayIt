@@ -81,8 +81,7 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "entitlements": "./Entitlements.fork.plist",
-      "bundleVersion": "1"
+      "entitlements": "./Entitlements.fork.plist"
     }
   }
 }

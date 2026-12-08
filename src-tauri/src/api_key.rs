@@ -27,10 +27,11 @@ impl Provider {
 
     /// 由語音模型 id 前綴決定金鑰：`openrouter:`、`deepgram:`，其餘為 Groq。
     pub fn for_stt_model(model_id: Option<&str>) -> Self {
-        match model_id {
-            Some(id) if id.starts_with("openrouter:") => Self::Openrouter,
-            Some(id) if id.starts_with("deepgram:") => Self::Deepgram,
-            _ => Self::Groq,
+        use crate::plugins::fork_stt::{stt_target, SttTarget};
+        match stt_target(model_id.unwrap_or_default()) {
+            SttTarget::OpenRouter(_) => Self::Openrouter,
+            SttTarget::Deepgram(_) => Self::Deepgram,
+            SttTarget::Groq(_) => Self::Groq,
         }
     }
 
@@ -773,6 +774,7 @@ mod tests {
             (Some("whisper-large-v3"), "groq"),
             (Some("openrouter:openai/whisper-large-v3"), "openrouter"),
             (Some("deepgram:nova-3"), "deepgram"),
+            (Some("openrouter:"), "groq"),
         ] {
             assert_eq!(Provider::for_stt_model(model).account(), account);
         }

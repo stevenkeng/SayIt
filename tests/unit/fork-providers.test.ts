@@ -79,7 +79,7 @@ describe("fork：模型清單", () => {
     expect(llm?.providerId).toBe("openrouter");
     expect(getEffectiveLlmModelId("openrouter:mistralai/some-new-model")).toBe("openrouter:mistralai/some-new-model");
     const stt = findWhisperModelConfig("deepgram:nova-4");
-    expect(stt?.sttProviderId).toBe("deepgram");
+    expect(stt && getSttProviderForModel(stt.id)).toBe("deepgram");
     expect(getEffectiveWhisperModelId("deepgram:nova-4")).toBe("deepgram:nova-4");
     expect(getEffectiveWhisperModelId("openrouter:")).not.toBe("openrouter:");
   });

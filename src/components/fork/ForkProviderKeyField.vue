@@ -14,6 +14,8 @@ const props = defineProps<{
   placeholder: string;
   consoleUrl: string;
   note?: string;
+  /** 同一頁出現兩次同一服務時用不同 id；預設 `<provider>-api-key`（設定頁健康檢查的錨點） */
+  inputId?: string;
 }>();
 
 const { t } = useI18n();
@@ -21,7 +23,7 @@ const settingsStore = useSettingsStore();
 const keyInput = ref("");
 const isKeyVisible = ref(false);
 const feedback = ref("");
-const inputId = computed(() => `${props.provider}-api-key`);
+const inputId = computed(() => props.inputId ?? `${props.provider}-api-key`);
 const savedKey = computed(() =>
   props.provider === "openrouter" ? settingsStore.openrouterApiKey : settingsStore.deepgramApiKey,
 );
