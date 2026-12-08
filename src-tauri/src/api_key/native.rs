@@ -12,13 +12,8 @@ use std::ptr;
 extern "C" {
     static kSecClass: CFStringRef;
     static kSecClassGenericPassword: CFStringRef;
-    static kSecAttrAccessGroup: CFStringRef;
     static kSecAttrService: CFStringRef;
     static kSecAttrAccount: CFStringRef;
-    static kSecAttrSynchronizable: CFStringRef;
-    static kSecAttrAccessible: CFStringRef;
-    static kSecAttrAccessibleAfterFirstUnlock: CFStringRef;
-    static kSecUseDataProtectionKeychain: CFStringRef;
     static kSecValueData: CFStringRef;
     static kSecReturnData: CFStringRef;
     fn SecItemCopyMatching(query: CFDictionaryRef, result: *mut CFTypeRef) -> i32;
@@ -29,8 +24,13 @@ extern "C" {
 
 pub(super) struct SecurityKeychain;
 
+// Fork: 沒有 Apple Team ID，不能用 iCloud／Data Protection 鑰匙圈與存取群組；
+// 改用登入鑰匙圈，存取權綁在 App 的自簽憑證簽章上，更新後不變。
+const API_KEY_SERVICE: &str = "io.github.stevenkeng.sayit.apikey";
+const SYNC_SERVICE: &str = "io.github.stevenkeng.sayit.sync";
+
 fn query(provider: Provider) -> Vec<(CFString, CFType)> {
-    item_query("tw.jackle.sayit.apikey", provider.account())
+    item_query(API_KEY_SERVICE, provider.account())
 }
 
 fn item_query(service: &str, account: &str) -> Vec<(CFString, CFType)> {
@@ -41,10 +41,6 @@ fn item_query(service: &str, account: &str) -> Vec<(CFString, CFType)> {
                 CFString::wrap_under_get_rule(kSecClassGenericPassword).as_CFType(),
             ),
             (
-                CFString::wrap_under_get_rule(kSecAttrAccessGroup),
-                CFString::new("G9J8D2T6DV.tw.jackle.sayit.shared").as_CFType(),
-            ),
-            (
                 CFString::wrap_under_get_rule(kSecAttrService),
                 CFString::new(service).as_CFType(),
             ),
@@ -52,30 +48,16 @@ fn item_query(service: &str, account: &str) -> Vec<(CFString, CFType)> {
                 CFString::wrap_under_get_rule(kSecAttrAccount),
                 CFString::new(account).as_CFType(),
             ),
-            (
-                CFString::wrap_under_get_rule(kSecAttrSynchronizable),
-                CFBoolean::true_value().as_CFType(),
-            ),
-            (
-                CFString::wrap_under_get_rule(kSecUseDataProtectionKeychain),
-                CFBoolean::true_value().as_CFType(),
-            ),
         ]
     }
 }
 
 fn value_attributes(value: &str) -> Vec<(CFString, CFType)> {
     unsafe {
-        vec![
-            (
-                CFString::wrap_under_get_rule(kSecValueData),
-                CFData::from_buffer(value.as_bytes()).as_CFType(),
-            ),
-            (
-                CFString::wrap_under_get_rule(kSecAttrAccessible),
-                CFString::wrap_under_get_rule(kSecAttrAccessibleAfterFirstUnlock).as_CFType(),
-            ),
-        ]
+        vec![(
+            CFString::wrap_under_get_rule(kSecValueData),
+            CFData::from_buffer(value.as_bytes()).as_CFType(),
+        )]
     }
 }
 
@@ -149,7 +131,7 @@ impl Keychain for SecurityKeychain {
     }
 }
 
-/// 快照與字典沿用金鑰的群組、Data Protection 與同步屬性，不讀取或記錄內容。
+/// 快照與字典沿用金鑰的鑰匙圈屬性，不讀取或記錄內容（fork 不啟動 iOS 同步，保留以便合併上游）。
 pub(super) fn write_sync_item(account: &str, value: &str) -> Result<(), String> {
     write_sync_item_with(
         account,
@@ -170,7 +152,7 @@ fn write_sync_item_with(
     update: impl FnOnce(&CFDictionary<CFString, CFType>, &CFDictionary<CFString, CFType>) -> i32,
     add: impl FnOnce(&CFDictionary<CFString, CFType>) -> i32,
 ) -> Result<(), String> {
-    let query = item_query("tw.jackle.sayit.sync", account);
+    let query = item_query(SYNC_SERVICE, account);
     let attributes = value_attributes(value);
     let query_dictionary = CFDictionary::from_CFType_pairs(&query);
     let attributes_dictionary = CFDictionary::from_CFType_pairs(&attributes);
@@ -189,14 +171,14 @@ mod tests {
     #[test]
     fn sync_write_contract_and_update_add_errors_use_only_injected_calls() {
         for account in ["iosSnapshot.v1", "iosDictionary.v1"] {
-            let sync: std::collections::HashMap<_, _> = item_query("tw.jackle.sayit.sync", account)
+            let sync: std::collections::HashMap<_, _> = item_query(SYNC_SERVICE, account)
                 .into_iter()
                 .map(|(k, v)| (k.to_string(), v))
                 .collect();
             unsafe {
+                assert_eq!(sync.len(), 3);
                 for (key, expected) in [
-                    (kSecAttrAccessGroup, "G9J8D2T6DV.tw.jackle.sayit.shared"),
-                    (kSecAttrService, "tw.jackle.sayit.sync"),
+                    (kSecAttrService, SYNC_SERVICE),
                     (kSecAttrAccount, account),
                 ] {
                     assert_eq!(
@@ -207,22 +189,14 @@ mod tests {
                         expected
                     );
                 }
-                for key in [kSecAttrSynchronizable, kSecUseDataProtectionKeychain] {
-                    assert_eq!(
-                        sync[&CFString::wrap_under_get_rule(key).to_string()]
-                            .downcast::<CFBoolean>()
-                            .unwrap(),
-                        CFBoolean::true_value()
-                    );
-                }
             }
             assert_eq!(
                 write_sync_item_with(
                     account,
                     "fixture",
                     |query, attributes| {
-                        assert_eq!(query.len(), 6);
-                        assert_eq!(attributes.len(), 2);
+                        assert_eq!(query.len(), 3);
+                        assert_eq!(attributes.len(), 1);
                         unsafe {
                             assert_eq!(
                                 query
@@ -230,7 +204,7 @@ mod tests {
                                     .downcast::<CFString>()
                                     .unwrap()
                                     .to_string(),
-                                "tw.jackle.sayit.sync"
+                                SYNC_SERVICE
                             );
                             assert_eq!(
                                 query
@@ -262,7 +236,7 @@ mod tests {
                         "fixture",
                         |_, _| -25300,
                         |attributes| {
-                            assert_eq!(attributes.len(), 8);
+                            assert_eq!(attributes.len(), 4);
                             status
                         }
                     ),
@@ -315,16 +289,17 @@ mod tests {
             Provider::Openai,
             Provider::Anthropic,
             Provider::Gemini,
+            Provider::Openrouter,
+            Provider::Deepgram,
         ] {
             let pairs = query(provider);
             let values: std::collections::HashMap<_, _> =
                 pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-            assert_eq!(values.len(), 6);
+            assert_eq!(values.len(), 3);
             unsafe {
                 for (key, expected) in [
                     (kSecClass, "genp"),
-                    (kSecAttrAccessGroup, "G9J8D2T6DV.tw.jackle.sayit.shared"),
-                    (kSecAttrService, "tw.jackle.sayit.apikey"),
+                    (kSecAttrService, API_KEY_SERVICE),
                     (kSecAttrAccount, provider.account()),
                 ] {
                     assert_eq!(
@@ -335,32 +310,18 @@ mod tests {
                         expected
                     );
                 }
-                for key in [kSecAttrSynchronizable, kSecUseDataProtectionKeychain] {
-                    assert_eq!(
-                        values[&CFString::wrap_under_get_rule(key).to_string()]
-                            .downcast::<CFBoolean>()
-                            .unwrap(),
-                        CFBoolean::true_value()
-                    );
-                }
                 let values: std::collections::HashMap<_, _> =
                     value_attributes("non-secret-fixture")
                         .into_iter()
                         .map(|(k, v)| (k.to_string(), v))
                         .collect();
-                assert_eq!(values.len(), 2);
+                assert_eq!(values.len(), 1);
                 assert_eq!(
                     values[&CFString::wrap_under_get_rule(kSecValueData).to_string()]
                         .downcast::<CFData>()
                         .unwrap()
                         .bytes(),
                     b"non-secret-fixture"
-                );
-                assert_eq!(
-                    values[&CFString::wrap_under_get_rule(kSecAttrAccessible).to_string()]
-                        .downcast::<CFString>()
-                        .unwrap(),
-                    CFString::wrap_under_get_rule(kSecAttrAccessibleAfterFirstUnlock)
                 );
             }
         }

@@ -36,6 +36,9 @@
         },
         {
           "url": "https://generativelanguage.googleapis.com/*"
+        },
+        {
+          "url": "https://openrouter.ai/*"
         }
       ]
     },

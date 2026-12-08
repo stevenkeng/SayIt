@@ -9,6 +9,8 @@ pub enum Provider {
     Openai,
     Anthropic,
     Gemini,
+    Openrouter,
+    Deepgram,
 }
 
 impl Provider {
@@ -18,6 +20,17 @@ impl Provider {
             Self::Openai => "openai",
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
+            Self::Openrouter => "openrouter",
+            Self::Deepgram => "deepgram",
+        }
+    }
+
+    /// 由語音模型 id 前綴決定金鑰：`openrouter:`、`deepgram:`，其餘為 Groq。
+    pub fn for_stt_model(model_id: Option<&str>) -> Self {
+        match model_id {
+            Some(id) if id.starts_with("openrouter:") => Self::Openrouter,
+            Some(id) if id.starts_with("deepgram:") => Self::Deepgram,
+            _ => Self::Groq,
         }
     }
 
@@ -31,6 +44,8 @@ impl Provider {
             Self::Openai => "apiKeyOpenaiLegacy",
             Self::Anthropic => "apiKeyAnthropicLegacy",
             Self::Gemini => "apiKeyGeminiLegacy",
+            Self::Openrouter => "apiKeyOpenrouterLegacy",
+            Self::Deepgram => "apiKeyDeepgramLegacy",
         }
     }
 }
@@ -264,8 +279,8 @@ pub fn delete_api_key(app: tauri::AppHandle, provider: Provider) -> Result<(), S
 }
 
 #[cfg(target_os = "macos")]
-pub fn request_key(app: tauri::AppHandle) -> Result<String, String> {
-    match get_api_key(app, Provider::Groq)? {
+pub fn request_key(app: tauri::AppHandle, provider: Provider) -> Result<String, String> {
+    match get_api_key(app, provider)? {
         KeyRead::Available { value } => Ok(value),
         KeyRead::Missing => Err("API_KEY_MISSING".into()),
         KeyRead::Error { code } => Err(format!("KEYCHAIN_READ_ERROR ({code})")),
@@ -744,6 +759,8 @@ mod tests {
             (Provider::Openai, "openai", "apiKeyOpenaiLegacy"),
             (Provider::Anthropic, "anthropic", "apiKeyAnthropicLegacy"),
             (Provider::Gemini, "gemini", "apiKeyGeminiLegacy"),
+            (Provider::Openrouter, "openrouter", "apiKeyOpenrouterLegacy"),
+            (Provider::Deepgram, "deepgram", "apiKeyDeepgramLegacy"),
         ] {
             assert_eq!(provider.account(), account);
             assert_eq!(provider.legacy_key(), format!("{account}ApiKey"));
@@ -751,6 +768,14 @@ mod tests {
             assert!(serde_json::from_str::<Provider>(&format!("\"{account}\"")).is_ok());
         }
         assert!(serde_json::from_str::<Provider>("\"other\"").is_err());
+        for (model, account) in [
+            (None, "groq"),
+            (Some("whisper-large-v3"), "groq"),
+            (Some("openrouter:openai/whisper-large-v3"), "openrouter"),
+            (Some("deepgram:nova-3"), "deepgram"),
+        ] {
+            assert_eq!(Provider::for_stt_model(model).account(), account);
+        }
         assert_eq!(
             serde_json::to_value(KeyRead::Error { code: -25308 }).unwrap(),
             serde_json::json!({"status":"error","code":-25308})
