@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { ref, computed } from "vue";
+import { ref, computed, type Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { load } from "@tauri-apps/plugin-store";
 import { getDatabase } from "../lib/database";
@@ -65,9 +65,14 @@ import {
   getEffectiveLlmModelId,
   getEffectiveWhisperModelId,
   getDefaultModelIdForProvider,
+  getDefaultWhisperModelIdForProvider,
+  getDeepgramLanguageCode,
+  getSttProviderForModel,
   findLlmModelConfig,
+  type ApiKeyProviderId,
   type LlmModelId,
   type LlmProviderId,
+  type SttProviderId,
   type WhisperModelId,
 } from "../lib/modelRegistry";
 
@@ -113,7 +118,7 @@ export const useSettingsStore = defineStore("settings", () => {
     () => hotkeyConfig.value?.triggerMode ?? "hold",
   );
   const apiKey = ref<string>("");
-  const hasApiKey = computed(() => apiKey.value !== "");
+  const hasGroqApiKey = computed(() => apiKey.value !== "");
   const aiPrompt = ref<string>(getDefaultSystemPrompt());
   const promptMode = ref<PromptMode>(DEFAULT_PROMPT_MODE);
   const showPromptUpgradeNotice = ref(false);
@@ -135,15 +140,28 @@ export const useSettingsStore = defineStore("settings", () => {
   );
   const selectedLlmModelId = ref<LlmModelId>(DEFAULT_LLM_MODEL_ID);
   const selectedWhisperModelId = ref<WhisperModelId>(DEFAULT_WHISPER_MODEL_ID);
+  const selectedSttProviderId = computed<SttProviderId>(() =>
+    getSttProviderForModel(selectedWhisperModelId.value),
+  );
   const openaiApiKey = ref<string>("");
   const anthropicApiKey = ref<string>("");
   const geminiApiKey = ref<string>("");
-  const providerKeyRefs = { groq: apiKey, openai: openaiApiKey, anthropic: anthropicApiKey, gemini: geminiApiKey };
-  const keychainReadErrors = ref<Partial<Record<LlmProviderId, string>>>({});
+  const openrouterApiKey = ref<string>("");
+  const deepgramApiKey = ref<string>("");
+  const providerKeyRefs: Record<ApiKeyProviderId, Ref<string>> = {
+    groq: apiKey,
+    openai: openaiApiKey,
+    anthropic: anthropicApiKey,
+    gemini: geminiApiKey,
+    openrouter: openrouterApiKey,
+    deepgram: deepgramApiKey,
+  };
+  const keychainReadErrors = ref<Partial<Record<ApiKeyProviderId, string>>>({});
   const keychainConflictNoticePending = ref(false);
-  const usesICloudKeychain = IS_MACOS;
+  // Fork：金鑰在本機登入鑰匙圈，不經 iCloud 同步
+  const usesICloudKeychain = false;
 
-  async function refreshProviderKey(provider: LlmProviderId) {
+  async function refreshProviderKey(provider: ApiKeyProviderId) {
     if (!IS_MACOS) {
       const store = await load(STORE_NAME);
       providerKeyRefs[provider].value = (await store.get<string>(`${provider}ApiKey`))?.trim() ?? "";
@@ -167,7 +185,7 @@ export const useSettingsStore = defineStore("settings", () => {
   }
 
   async function refreshAllApiKeys() {
-    for (const provider of Object.keys(providerKeyRefs) as LlmProviderId[]) {
+    for (const provider of Object.keys(providerKeyRefs) as ApiKeyProviderId[]) {
       await refreshProviderKey(provider);
     }
     if (IS_MACOS) {
@@ -188,12 +206,15 @@ export const useSettingsStore = defineStore("settings", () => {
     }
   }
 
-  async function readApiKeyForRequest(provider: LlmProviderId = "groq"): Promise<string> {
-    await refreshProviderKey(provider);
-    if (keychainReadErrors.value[provider]) {
-      throw new ApiKeyReadError(keychainReadErrors.value[provider]);
+  /** 不給 provider 時讀「目前語音轉錄服務」的金鑰（上游預設是 Groq，即當時唯一的語音轉錄服務） */
+  async function readApiKeyForRequest(provider?: ApiKeyProviderId): Promise<string> {
+    const keyProvider = provider ?? selectedSttProviderId.value;
+    await refreshProviderKey(keyProvider);
+    const readError = keychainReadErrors.value[keyProvider];
+    if (readError) {
+      throw new ApiKeyReadError(readError);
     }
-    return providerKeyRefs[provider].value;
+    return providerKeyRefs[keyProvider].value;
   }
 
   const hasLlmApiKey = computed(() => {
@@ -206,12 +227,16 @@ export const useSettingsStore = defineStore("settings", () => {
         return anthropicApiKey.value !== "";
       case "gemini":
         return geminiApiKey.value !== "";
+      case "openrouter":
+        return openrouterApiKey.value !== "";
       default:
         // exhaustiveness：若 LlmProviderId 新增成員，這行會 type error
         selectedLlmProviderId.value satisfies never;
         return false;
     }
   });
+  // 上游的 hasApiKey 指「語音轉錄金鑰」；fork 讓它跟著目前的語音轉錄服務走
+  const hasApiKey = computed(() => providerKeyRefs[selectedSttProviderId.value].value !== "");
   const customTriggerKey = ref<CustomTriggerKey | ComboTriggerKey | ChordTriggerKey | null>(null);
   const isMuteOnRecordingEnabled = ref<boolean>(DEFAULT_MUTE_ON_RECORDING);
   const isSmartDictionaryEnabled = ref<boolean>(
@@ -261,6 +286,8 @@ export const useSettingsStore = defineStore("settings", () => {
         return anthropicApiKey.value;
       case "gemini":
         return geminiApiKey.value;
+      case "openrouter":
+        return openrouterApiKey.value;
     }
   }
 
@@ -1137,6 +1164,59 @@ export const useSettingsStore = defineStore("settings", () => {
     await refreshProviderKey(selectedLlmProviderId.value);
   }
 
+  /** Fork：OpenRouter／Deepgram 金鑰的儲存（macOS 鑰匙圈，其他平台設定檔） */
+  async function saveProviderApiKey(provider: "openrouter" | "deepgram", key: string) {
+    const trimmedKey = key.trim();
+    if (trimmedKey === "") {
+      throw new Error(i18n.global.t("errors.apiKeyEmpty"));
+    }
+    try {
+      if (IS_MACOS) {
+        await invoke("set_api_key", { provider, value: trimmedKey });
+        delete keychainReadErrors.value[provider];
+      } else {
+        const store = await load(STORE_NAME);
+        await store.set(`${provider}ApiKey`, trimmedKey);
+        await store.save();
+      }
+      providerKeyRefs[provider].value = trimmedKey;
+      await emitSettingsChanged("providerApiKey");
+    } catch (err) {
+      console.error(
+        `[useSettingsStore] save ${provider} API key failed:`,
+        extractErrorMessage(err),
+      );
+      throw err;
+    }
+  }
+
+  async function deleteProviderApiKey(provider: "openrouter" | "deepgram") {
+    try {
+      if (IS_MACOS) {
+        await invoke("delete_api_key", { provider });
+        delete keychainReadErrors.value[provider];
+      } else {
+        const store = await load(STORE_NAME);
+        await store.delete(`${provider}ApiKey`);
+        await store.save();
+      }
+      providerKeyRefs[provider].value = "";
+      await emitSettingsChanged("providerApiKey");
+    } catch (err) {
+      console.error(
+        `[useSettingsStore] delete ${provider} API key failed:`,
+        extractErrorMessage(err),
+      );
+      throw err;
+    }
+  }
+
+  /** 切換語音轉錄服務時改用該服務的預設模型 */
+  async function saveSttProvider(provider: SttProviderId) {
+    if (provider === selectedSttProviderId.value) return;
+    await saveWhisperModel(getDefaultWhisperModelIdForProvider(provider));
+  }
+
   async function saveWhisperModel(id: WhisperModelId) {
     try {
       const store = await load(STORE_NAME);
@@ -1268,6 +1348,9 @@ export const useSettingsStore = defineStore("settings", () => {
   }
 
   function getWhisperLanguageCode(): string | null {
+    if (selectedSttProviderId.value === "deepgram") {
+      return getDeepgramLanguageCode(selectedTranscriptionLocale.value);
+    }
     return getWhisperCodeForTranscriptionLocale(
       selectedTranscriptionLocale.value,
     );
@@ -1741,6 +1824,13 @@ export const useSettingsStore = defineStore("settings", () => {
     openaiApiKey: computed(() => openaiApiKey.value),
     anthropicApiKey: computed(() => anthropicApiKey.value),
     geminiApiKey: computed(() => geminiApiKey.value),
+    openrouterApiKey: computed(() => openrouterApiKey.value),
+    deepgramApiKey: computed(() => deepgramApiKey.value),
+    selectedSttProviderId,
+    hasGroqApiKey,
+    saveProviderApiKey,
+    deleteProviderApiKey,
+    saveSttProvider,
     getApiKey,
     getLlmApiKey,
     getAiPrompt,

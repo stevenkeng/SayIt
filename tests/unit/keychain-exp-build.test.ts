@@ -26,7 +26,7 @@ function runBuild(overrides: Record<string, string> = {}) {
 import json, os, pathlib, plistlib, sys
 root = pathlib.Path(os.environ['FIXTURE_ROOT'])
 name = pathlib.Path(sys.argv[0]).name
-bundle = os.environ.get('EXPERIMENT_BUNDLE_ID', 'tw.jackle.sayit')
+bundle = os.environ.get('EXPERIMENT_BUNDLE_ID', 'io.github.stevenkeng.sayit')
 application = 'PREFIX.' + bundle
 if name == 'security':
     sys.stdout.buffer.write(plistlib.dumps({'ApplicationIdentifierPrefix':['PREFIX'], 'TeamIdentifier':['TEAM'], 'Entitlements':{'com.apple.application-identifier':os.environ.get('PROFILE_ID', application), 'com.apple.developer.team-identifier':'TEAM', 'keychain-access-groups':[application]}}))
@@ -55,7 +55,7 @@ describe.skipIf(process.platform === "win32")("鑰匙圈實驗建置的 macOS �
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("最終四項身分一致");
-    expect(result.stdout).toContain("PREFIX.tw.jackle.sayit");
+    expect(result.stdout).toContain("PREFIX.io.github.stevenkeng.sayit");
   });
   it("實驗 --config 的 identifier 最後生效", () => {
     const result = runBuild({ EXPERIMENT_BUNDLE_ID: "tw.jackle.sayit.experiment" });

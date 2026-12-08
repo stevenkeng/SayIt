@@ -76,7 +76,7 @@ export const usePermissionStatusStore = defineStore("permission-status", () => {
         const pending = !status.value || !status.value.monitorsReady ||
           [status.value.accessibility, status.value.inputMonitoring, status.value.microphone].includes("denied") ||
           !settings.isSmartDictionaryEnabled || !settings.hasApiKey || !settings.hasLlmApiKey ||
-          Boolean(settings.keychainReadErrors.groq || settings.keychainReadErrors[settings.selectedLlmProviderId]);
+          Boolean(settings.keychainReadErrors[settings.selectedSttProviderId ?? "groq"] || settings.keychainReadErrors[settings.selectedLlmProviderId]);
         if (pending && Date.now() - lastCheck >= 10000) {
           lastCheck = Date.now();
           await refresh();

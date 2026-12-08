@@ -87,7 +87,8 @@
       "anthropic": "Anthropic",
       "gemini": "Google Gemini（無料枠あり）",
       "groqNote": "音声文字起こしの Groq API Key を使用（設定済み）",
-      "groqNoteNotSet": "音声文字起こしの Groq API Key を使用（未設定。上の「音声文字起こし」で入力してください）"
+      "groqNoteNotSet": "音声文字起こしの Groq API Key を使用（未設定。上の「音声文字起こし」で入力してください）",
+      "openrouter": "OpenRouter"
     },
     "providerApiKey": {
       "openaiTitle": "OpenAI API Key",
@@ -122,7 +123,8 @@
       "smartestSlow": "最賢 · 低速",
       "premium": "高品質",
       "paidOnly": "有料",
-      "limitedFree": "無料枠が少ない"
+      "limitedFree": "無料枠が少ない",
+      "custom": "カスタム"
     },
     "prompt": {
       "title": "AI 整理 Prompt",
@@ -241,6 +243,22 @@
     },
     "llm": {
       "title": "文章整形"
+    },
+    "fork": {
+      "sttProviderLabel": "音声文字起こしサービス",
+      "sttProviderDescription": "Groq には無料枠があります。OpenRouter は多くの音声モデルを使えます。Deepgram はご自身の Deepgram キーを使います。",
+      "keyTitle": "{provider} API キー",
+      "keyNote": "キーはこの Mac のキーチェーンにだけ保存され、ほかには送信されません。",
+      "openrouterKeyShared": "同じ OpenRouter キーをテキスト整形にも使います。",
+      "getKey": "キーを取得",
+      "customModelLabel": "カスタムモデル ID",
+      "customModelHint": "一覧にないモデル：プロバイダのページにあるモデル ID を貼り付けて「使用」を押してください。",
+      "useModel": "使用",
+      "placeholderOpenrouterLlm": "例：anthropic/claude-sonnet-5.5",
+      "placeholderOpenrouterStt": "例：openai/whisper-large-v3",
+      "placeholderDeepgram": "例：nova-3",
+      "modelIdEmpty": "モデル ID を入力してください。",
+      "groqKeyScope": "Groq キーは、文字起こしまたはテキスト整形に Groq を使う場合だけ必要です。"
     }
   },
   "dashboard": {

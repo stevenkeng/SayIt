@@ -27,11 +27,19 @@ describe("階段 1 的 macOS 簽章契約", () => {
     const embeddedContent = readFileSync(profilePath).toString("utf8");
     expect(embeddedContent).toContain("G9J8D2T6DV.tw.jackle.sayit");
     expect(embeddedContent).toContain("G9J8D2T6DV.*");
+    // Fork：自簽憑證打包，不內嵌上游的 provisioning profile，改用不含 Team ID 授權的 entitlements
     const mac = JSON.parse(readFileSync("src-tauri/tauri.macos.conf.json", "utf8"));
-    expect(mac.bundle.macOS.files).toEqual({ "embedded.provisionprofile": "./profiles/SayIt_Mac_Developer_ID.provisionprofile" });
+    expect(mac.bundle).toBeUndefined();
     const base = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
-    expect(base.identifier).toBe("com.sayit.app");
+    expect(base.identifier).toBe("io.github.stevenkeng.sayit");
     expect(base.bundle.macOS.files).toBeUndefined();
+    expect(base.bundle.macOS.signingIdentity).toBeUndefined();
+    expect(base.bundle.macOS.entitlements).toBe("./Entitlements.fork.plist");
+    const forkEntitlements = readFileSync("src-tauri/Entitlements.fork.plist", "utf8");
+    expect(forkEntitlements.match(/<key>/g)).toHaveLength(2);
+    for (const key of ["com.apple.security.device.audio-input", "com.apple.security.automation.apple-events"]) {
+      expect(forkEntitlements).toMatch(new RegExp(`<key>${key}</key>\\s*<true/>`));
+    }
     const experiment = JSON.parse(readFileSync("src-tauri/tauri.keychain-exp.conf.json", "utf8"));
     expect(experiment.bundle.macOS.entitlements).toBe("./Entitlements.keychain-exp.plist");
     expect(experiment.bundle.macOS.files["embedded.provisionprofile"]).toBe("__PROFILE_PATH__");

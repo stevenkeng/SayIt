@@ -16,6 +16,7 @@ describe("modelRegistry — 各 provider 預設模型（2026-11 拍板）", () =
       gemini: "gemini-3.5-flash-lite",
       openai: "gpt-6-luna",
       anthropic: "claude-haiku-5-5",
+      openrouter: "openrouter:anthropic/claude-haiku-5.5",
     } as const;
     for (const [provider, modelId] of Object.entries(expected)) {
       expect(getDefaultModelIdForProvider(provider as keyof typeof expected), provider).toBe(modelId);
@@ -37,6 +38,13 @@ describe("modelRegistry — 免費專案可用性標示（gh-71）", () => {
     "gpt-5.6-luna": "none",
     "claude-haiku-5-5": "none",
     "claude-haiku-4-5-20251001": "none",
+    "claude-sonnet-5-5": "none",
+    "claude-opus-5-5": "none",
+    "openrouter:anthropic/claude-haiku-5.5": "none",
+    "openrouter:anthropic/claude-sonnet-5.5": "none",
+    "openrouter:anthropic/claude-opus-5.5": "none",
+    "openrouter:google/gemini-3.5-flash-lite": "none",
+    "openrouter:qwen/qwen3.8-27b": "none",
   };
 
   it("[P1] 每個模型的 freeTier 都符合查證後的分類", () => {

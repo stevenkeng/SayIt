@@ -39,14 +39,19 @@ import {
   getKeyDisplayNameByKeycode,
 } from "../lib/keycodeMap";
 import {
-  WHISPER_MODEL_LIST,
+  DEEPGRAM_MODEL_PREFIX,
+  OPENROUTER_MODEL_PREFIX,
   findLlmModelConfig,
   findWhisperModelConfig,
   getModelListByProvider,
+  getWhisperModelListByProvider,
   type LlmModelId,
   type LlmProviderId,
+  type SttProviderId,
   type WhisperModelId,
 } from "../lib/modelRegistry";
+import ForkProviderKeyField from "@/components/fork/ForkProviderKeyField.vue";
+import ForkCustomModelInput from "@/components/fork/ForkCustomModelInput.vue";
 import { LLM_PROVIDER_LIST, findProviderConfig } from "../lib/llmProvider";
 import {
   LANGUAGE_OPTIONS,
@@ -417,14 +422,14 @@ watch(
 let resetPromptConfirmTimeoutId: ReturnType<typeof setTimeout> | undefined;
 
 const apiKeyStatusLabel = computed(() =>
-  settingsStore.keychainReadErrors.groq ? t("errors.keychainReadFailed") : settingsStore.hasApiKey ? t("settings.apiKey.set") : t("settings.apiKey.notSet"),
+  settingsStore.keychainReadErrors.groq ? t("errors.keychainReadFailed") : settingsStore.hasGroqApiKey ? t("settings.apiKey.set") : t("settings.apiKey.notSet"),
 );
 const apiKeyStatusClass = computed(() =>
-  settingsStore.hasApiKey
+  settingsStore.hasGroqApiKey
     ? "bg-success/15 text-success"
     : "bg-destructive/15 text-destructive",
 );
-const shouldShowOnboardingHint = computed(() => !settingsStore.hasApiKey && !settingsStore.keychainReadErrors.groq);
+const shouldShowOnboardingHint = computed(() => !settingsStore.hasGroqApiKey && !settingsStore.keychainReadErrors.groq);
 
 function toggleApiKeyVisibility() {
   isApiKeyVisible.value = !isApiKeyVisible.value;
@@ -599,9 +604,41 @@ const llmModelDescription = computed(() => {
   return base;
 });
 
-const providerModelList = computed(() =>
-  getModelListByProvider(settingsStore.selectedLlmProviderId),
+const providerModelList = computed(() => {
+  const list = getModelListByProvider(settingsStore.selectedLlmProviderId);
+  const current = findLlmModelConfig(settingsStore.selectedLlmModelId);
+  // Fork：自訂的 OpenRouter slug 不在預設清單裡，也要能顯示為目前選項
+  return current && current.providerId === settingsStore.selectedLlmProviderId && !list.some((m) => m.id === current.id)
+    ? [...list, current]
+    : list;
+});
+
+// ── Fork：語音轉文字服務（Groq／OpenRouter／Deepgram）──
+const STT_PROVIDER_OPTIONS: { id: SttProviderId; displayName: string }[] = [
+  { id: "groq", displayName: "Groq" },
+  { id: "openrouter", displayName: "OpenRouter" },
+  { id: "deepgram", displayName: "Deepgram" },
+];
+const DEEPGRAM_CONSOLE_URL = "https://console.deepgram.com/";
+
+const sttModelList = computed(() => {
+  const list = getWhisperModelListByProvider(settingsStore.selectedSttProviderId);
+  const current = findWhisperModelConfig(settingsStore.selectedWhisperModelId);
+  return current && !list.some((m) => m.id === current.id) ? [...list, current] : list;
+});
+
+const showGroqKeySection = computed(
+  () => settingsStore.selectedSttProviderId === "groq" || settingsStore.selectedLlmProviderId === "groq",
 );
+
+async function handleSttProviderChange(providerId: SttProviderId) {
+  try {
+    await settingsStore.saveSttProvider(providerId);
+    whisperModelFeedback.show("success", t("settings.model.whisperUpdated"));
+  } catch (err) {
+    whisperModelFeedback.show("error", extractErrorMessage(err));
+  }
+}
 
 async function handleWhisperModelChange(newId: WhisperModelId) {
   try {
@@ -1044,7 +1081,7 @@ onMounted(async () => {
   promptInput.value = settingsStore.getAiPrompt();
   isPresetDirty.value = false;
 
-  if (!settingsStore.usesICloudKeychain && settingsStore.hasApiKey) {
+  if (!settingsStore.usesICloudKeychain && settingsStore.hasGroqApiKey) {
     apiKeyInput.value = settingsStore.getApiKey();
   }
   thresholdEnabled.value = settingsStore.isEnhancementThresholdEnabled;
@@ -1324,8 +1361,48 @@ onBeforeUnmount(() => {
         <CardTitle class="text-base">{{ $t("settings.stt.title") }}</CardTitle>
       </CardHeader>
       <CardContent class="space-y-5">
+        <!-- Fork：語音轉文字服務 -->
+        <div class="space-y-3">
+          <Label>{{ $t("settings.fork.sttProviderLabel") }}</Label>
+          <p class="text-xs text-muted-foreground">{{ $t("settings.fork.sttProviderDescription") }}</p>
+          <RadioGroup
+            :model-value="settingsStore.selectedSttProviderId"
+            class="grid grid-cols-3 gap-2"
+            @update:model-value="(v: unknown) => handleSttProviderChange(v as SttProviderId)"
+          >
+            <Label
+              v-for="provider in STT_PROVIDER_OPTIONS"
+              :key="provider.id"
+              :for="`stt-provider-${provider.id}`"
+              class="flex cursor-pointer items-center gap-2.5 rounded-md border border-border p-3 transition-colors"
+              :class="settingsStore.selectedSttProviderId === provider.id ? 'border-primary bg-primary/5' : 'hover:bg-muted/50'"
+            >
+              <RadioGroupItem :id="`stt-provider-${provider.id}`" :value="provider.id" class="!size-0 !border-0 !shadow-none overflow-hidden" />
+              <span class="text-sm font-medium">{{ provider.displayName }}</span>
+            </Label>
+          </RadioGroup>
+        </div>
+
+        <ForkProviderKeyField
+          v-if="settingsStore.selectedSttProviderId === 'openrouter'"
+          provider="openrouter"
+          display-name="OpenRouter"
+          placeholder="sk-or-..."
+          console-url="https://openrouter.ai/settings/keys"
+          :note="$t('settings.fork.openrouterKeyShared')"
+        />
+        <ForkProviderKeyField
+          v-else-if="settingsStore.selectedSttProviderId === 'deepgram'"
+          provider="deepgram"
+          display-name="Deepgram"
+          placeholder="..."
+          :console-url="DEEPGRAM_CONSOLE_URL"
+        />
+
+        <Separator v-if="showGroqKeySection && settingsStore.selectedSttProviderId !== 'groq'" />
+
         <!-- Groq API Key -->
-        <div class="space-y-4">
+        <div v-if="showGroqKeySection" class="space-y-4">
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
               <Label for="groq-api-key">{{ $t("settings.apiKey.title") }}</Label>
@@ -1353,6 +1430,7 @@ onBeforeUnmount(() => {
           <p class="text-sm text-muted-foreground leading-relaxed">
             {{ $t("settings.apiKey.instruction") }}
           </p>
+          <p class="text-xs text-muted-foreground">{{ $t("settings.fork.groqKeyScope") }}</p>
 
           <p v-if="settingsStore.usesICloudKeychain" class="text-xs text-muted-foreground">
             {{ $t("settings.apiKey.iCloudDescription") }}
@@ -1410,7 +1488,7 @@ onBeforeUnmount(() => {
             </transition>
 
             <Button
-              v-if="settingsStore.hasApiKey"
+              v-if="settingsStore.hasGroqApiKey"
               variant="outline"
               :class="
                 isConfirmingDeleteApiKey
@@ -1440,7 +1518,7 @@ onBeforeUnmount(() => {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem
-                  v-for="model in WHISPER_MODEL_LIST"
+                  v-for="model in sttModelList"
                   :key="model.id"
                   :value="model.id"
                 >
@@ -1452,6 +1530,13 @@ onBeforeUnmount(() => {
               </SelectContent>
             </Select>
             <p class="text-xs text-muted-foreground">{{ whisperModelDescription }}</p>
+            <ForkCustomModelInput
+              v-if="settingsStore.selectedSttProviderId !== 'groq'"
+              input-id="stt-custom-model"
+              :prefix="settingsStore.selectedSttProviderId === 'deepgram' ? DEEPGRAM_MODEL_PREFIX : OPENROUTER_MODEL_PREFIX"
+              :placeholder="settingsStore.selectedSttProviderId === 'deepgram' ? $t('settings.fork.placeholderDeepgram') : $t('settings.fork.placeholderOpenrouterStt')"
+              @use="(id: string) => handleWhisperModelChange(id as WhisperModelId)"
+            />
           </div>
 
           <div class="space-y-2">
@@ -1533,7 +1618,7 @@ onBeforeUnmount(() => {
         <!-- Provider-specific API Key -->
         <div v-if="settingsStore.selectedLlmProviderId === 'groq'" class="rounded-md bg-muted/50 p-3">
           <p class="text-xs text-muted-foreground">
-            {{ settingsStore.keychainReadErrors.groq ? $t("errors.keychainReadFailed") : settingsStore.hasApiKey ? $t("settings.provider.groqNote") : $t("settings.provider.groqNoteNotSet") }}
+            {{ settingsStore.keychainReadErrors.groq ? $t("errors.keychainReadFailed") : settingsStore.hasGroqApiKey ? $t("settings.provider.groqNote") : $t("settings.provider.groqNoteNotSet") }}
           </p>
         </div>
 
@@ -1642,6 +1727,15 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
+        <ForkProviderKeyField
+          v-else-if="settingsStore.selectedLlmProviderId === 'openrouter'"
+          provider="openrouter"
+          display-name="OpenRouter"
+          placeholder="sk-or-..."
+          :console-url="findProviderConfig('openrouter')?.consoleUrl ?? ''"
+          :note="$t('settings.fork.openrouterKeyShared')"
+        />
+
         <ConnectionTestButton
           :on-test="() => testLlmConnection(settingsStore.selectedLlmModelId, () => settingsStore.readApiKeyForRequest(settingsStore.selectedLlmProviderId))"
           :disabled="!settingsStore.usesICloudKeychain && !settingsStore.hasLlmApiKey"
@@ -1687,6 +1781,13 @@ onBeforeUnmount(() => {
             </Select>
             <p class="text-xs text-muted-foreground">{{ llmModelDescription }}</p>
           </div>
+          <ForkCustomModelInput
+            v-if="settingsStore.selectedLlmProviderId === 'openrouter'"
+            input-id="llm-custom-model"
+            :prefix="OPENROUTER_MODEL_PREFIX"
+            :placeholder="$t('settings.fork.placeholderOpenrouterLlm')"
+            @use="(id: string) => handleLlmModelChange(id as LlmModelId)"
+          />
         </template>
 
         <transition name="feedback-fade">

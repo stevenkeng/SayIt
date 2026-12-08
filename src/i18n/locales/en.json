@@ -87,7 +87,8 @@
       "anthropic": "Anthropic",
       "gemini": "Google Gemini (Free Quota)",
       "groqNote": "Uses the Groq API Key from Speech to Text (set)",
-      "groqNoteNotSet": "Uses the Groq API Key from Speech to Text (not set yet — add it in the Speech to Text card above)"
+      "groqNoteNotSet": "Uses the Groq API Key from Speech to Text (not set yet — add it in the Speech to Text card above)",
+      "openrouter": "OpenRouter"
     },
     "providerApiKey": {
       "openaiTitle": "OpenAI API Key",
@@ -122,7 +123,8 @@
       "smartestSlow": "Smartest · Slower",
       "premium": "Premium",
       "paidOnly": "Paid",
-      "limitedFree": "Tiny free tier"
+      "limitedFree": "Tiny free tier",
+      "custom": "Custom"
     },
     "prompt": {
       "title": "AI Enhancement Prompt",
@@ -241,6 +243,22 @@
     },
     "llm": {
       "title": "Text Enhancement"
+    },
+    "fork": {
+      "sttProviderLabel": "Speech-to-text service",
+      "sttProviderDescription": "Groq has a free tier; OpenRouter offers many speech models; Deepgram uses your own Deepgram key.",
+      "keyTitle": "{provider} API key",
+      "keyNote": "The key stays in this Mac's keychain and is not uploaded anywhere else.",
+      "openrouterKeyShared": "The same OpenRouter key is also used for text cleanup.",
+      "getKey": "Get a key",
+      "customModelLabel": "Custom model ID",
+      "customModelHint": "For a model not in the list: paste the model ID from the provider's page, then press \"Use\".",
+      "useModel": "Use",
+      "placeholderOpenrouterLlm": "e.g. anthropic/claude-sonnet-5.5",
+      "placeholderOpenrouterStt": "e.g. openai/whisper-large-v3",
+      "placeholderDeepgram": "e.g. nova-3",
+      "modelIdEmpty": "The model ID cannot be empty.",
+      "groqKeyScope": "The Groq key is needed only when speech-to-text or text cleanup uses Groq."
     }
   },
   "dashboard": {

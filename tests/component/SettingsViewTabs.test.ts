@@ -56,6 +56,8 @@ const settingsState = reactive<Record<string, unknown>>({
   themeMode: "system",
   selectedLocale: "zh-TW",
   hasApiKey: true,
+  hasGroqApiKey: true,
+  selectedSttProviderId: "groq",
   usesICloudKeychain: false,
   keychainReadErrors: {},
   getAiPrompt: () => "",

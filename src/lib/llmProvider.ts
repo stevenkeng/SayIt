@@ -1,5 +1,5 @@
 import type { LlmProviderId } from "./modelRegistry";
-import { findLlmModelConfig } from "./modelRegistry";
+import { findLlmModelConfig, getApiModelName } from "./modelRegistry";
 
 // ── Provider 設定 ─────────────────────────────────────────
 
@@ -40,6 +40,13 @@ export const LLM_PROVIDER_LIST: LlmProviderConfig[] = [
     consoleUrl: "https://console.anthropic.com/settings/keys",
     apiKeyPrefix: "sk-ant-",
   },
+  {
+    id: "openrouter",
+    displayName: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1/chat/completions",
+    consoleUrl: "https://openrouter.ai/settings/keys",
+    apiKeyPrefix: "sk-or-",
+  },
 ];
 
 export function findProviderConfig(
@@ -55,9 +62,17 @@ const PROVIDER_TIMEOUT_MS: Record<LlmProviderId, number> = {
   openai: 30_000,
   anthropic: 30_000,
   gemini: 30_000,
+  openrouter: 30_000,
 };
 
-export function getProviderTimeout(providerId: LlmProviderId): number {
+// Fork：Sonnet／Opus 等級的模型一定會先思考，非串流請求要等整段完成，長段落 30 秒不夠
+const SLOW_MODEL_TIMEOUT_MS = 60_000;
+const SLOW_MODEL_PATTERN = /^(claude-(sonnet|opus)-|openrouter:anthropic\/claude-(sonnet|opus)-)/;
+
+export function getProviderTimeout(providerId: LlmProviderId, modelId?: string): number {
+  if (modelId && SLOW_MODEL_PATTERN.test(modelId)) {
+    return Math.max(PROVIDER_TIMEOUT_MS[providerId], SLOW_MODEL_TIMEOUT_MS);
+  }
   return PROVIDER_TIMEOUT_MS[providerId];
 }
 
@@ -69,6 +84,7 @@ const PROVIDER_DEFAULT_MAX_TOKENS: Record<LlmProviderId, number> = {
   openai: 16384,
   anthropic: 8192,
   gemini: 16384,
+  openrouter: 8192,
 };
 
 export function getDefaultMaxTokens(providerId: LlmProviderId): number {
@@ -135,14 +151,20 @@ function buildOpenAiCompatibleFetchParams(
   apiKey: string,
 ): { url: string; init: RequestInit } {
   const body: Record<string, unknown> = {
-    model: request.model,
+    model: getApiModelName(request.model),
     messages: request.messages,
   };
   // OpenAI GPT-5.x 是推理模型：temperature 只接受預設值 1、送其他值回 400，
   // 一律不送；改用 reasoning_effort 關閉推理（"none" 經實測 5.4-nano / 5.6-luna
   // 皆接受；"minimal" 已被 5.6 世代移除、送出即 400）
+  const openRouterClaudeTier = providerId === "openrouter" ? getOpenRouterClaudeTier(request.model) : null;
   if (providerId === "openai") {
     body.reasoning_effort = "none";
+  } else if (openRouterClaudeTier) {
+    // Fork：Claude 5.x 經 OpenRouter 也不接受 temperature；思考放在另外的 reasoning 欄位
+    body.reasoning = openRouterClaudeTier === "thinking"
+      ? { effort: "low", exclude: true }
+      : { enabled: false };
   } else if (request.temperature !== undefined) {
     body.temperature = request.temperature;
   }
@@ -161,6 +183,8 @@ function buildOpenAiCompatibleFetchParams(
     // OpenAI GPT-5.x 系列要求 max_completion_tokens；Groq 仍用 max_tokens
     if (providerId === "openai") {
       body.max_completion_tokens = request.maxTokens;
+    } else if (openRouterClaudeTier === "thinking") {
+      body.max_tokens = Math.max(request.maxTokens, MIN_MAX_TOKENS_WITH_THINKING);
     } else {
       body.max_tokens = request.maxTokens;
     }
@@ -204,7 +228,16 @@ function buildAnthropicFetchParams(
     max_tokens: request.maxTokens ?? getDefaultMaxTokens("anthropic"),
   };
   if (systemPrompt) body.system = systemPrompt;
-  if (request.model.startsWith("claude-haiku-5")) {
+  const isClaude55Tier = isClaudeSonnetOrOpus55(request.model);
+  if (isClaude55Tier) {
+    // 思考也算在 max_tokens 裡：短回答的呼叫（學詞分析只給 256）至少留 4096，否則可能只剩思考沒有答案
+    body.max_tokens = Math.max(body.max_tokens as number, MIN_MAX_TOKENS_WITH_THINKING);
+    // Sonnet 5.5／Opus 5.5：送 temperature 回 400、thinking 不能關（Opus 5.5 送 disabled 也是 400）。
+    // 文字整理要快：只用 effort 壓低思考；思考區塊預設不回文字，解析只取 text 區塊。
+    body.output_config = { effort: "low" };
+    // 被安全分類器拒絕時由伺服器改用備援模型（官方建議 5.5 世代預設開啟）
+    body.fallbacks = "default";
+  } else if (request.model.startsWith("claude-haiku-5")) {
     // Haiku 5.x：送 temperature 回 400（2026-11-13 真 key 實測）；預設開啟的
     // adaptive thinking 會把推理文字混進 text 區塊，必須關閉
     body.thinking = { type: "disabled" };
@@ -222,11 +255,27 @@ function buildAnthropicFetchParams(
         // tauri-plugin-http 一律附上 Origin 標頭，Anthropic 視為瀏覽器 CORS 請求，
         // 沒有這個標頭就回 401 authentication_error（2026-11-13 真 key 實測）
         "anthropic-dangerous-direct-browser-access": "true",
+        ...(isClaude55Tier ? { "anthropic-beta": "server-side-fallback-2026-07-01" } : {}),
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
     },
   };
+}
+
+/** 一定會思考的模型：max_tokens 至少要這麼多（思考與回答共用額度） */
+const MIN_MAX_TOKENS_WITH_THINKING = 4096;
+
+/** OpenRouter 上的 Claude 5.x：Sonnet／Opus 一定思考；Haiku 關閉思考 */
+function getOpenRouterClaudeTier(model: string): "thinking" | "noThinking" | null {
+  const slug = getApiModelName(model);
+  if (/^anthropic\/claude-(sonnet|opus)-5/.test(slug)) return "thinking";
+  if (/^anthropic\/claude-haiku-5/.test(slug)) return "noThinking";
+  return null;
+}
+
+function isClaudeSonnetOrOpus55(model: string): boolean {
+  return model.startsWith("claude-sonnet-5-5") || model.startsWith("claude-opus-5-5");
 }
 
 function buildGeminiFetchParams(
@@ -302,6 +351,7 @@ interface OpenAiCompatibleResponse {
 
 interface AnthropicResponse {
   content?: { type: string; text: string }[];
+  stop_reason?: string;
   usage?: {
     input_tokens: number;
     output_tokens: number;
@@ -373,6 +423,10 @@ function parseOpenAiCompatibleResponse(
 }
 
 function parseAnthropicResponse(data: AnthropicResponse): LlmChatResult {
+  if (data.stop_reason === "refusal") {
+    // 拒絕時沒有可用的整理結果：丟錯讓流程退回原始轉錄
+    throw new Error("Anthropic refused the request (stop_reason: refusal)");
+  }
   const textBlock = data.content?.find((c) => c.type === "text");
   const text = textBlock?.text?.trim() ?? "";
   let usage: LlmUsageData | null = null;

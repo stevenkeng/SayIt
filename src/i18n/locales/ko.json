@@ -87,7 +87,8 @@
       "anthropic": "Anthropic",
       "gemini": "Google Gemini (무료 할당량)",
       "groqNote": "음성 인식의 Groq API Key 사용(설정됨)",
-      "groqNoteNotSet": "음성 인식의 Groq API Key 사용(아직 미설정, 위 「음성 인식」에서 먼저 입력하세요)"
+      "groqNoteNotSet": "음성 인식의 Groq API Key 사용(아직 미설정, 위 「음성 인식」에서 먼저 입력하세요)",
+      "openrouter": "OpenRouter"
     },
     "providerApiKey": {
       "openaiTitle": "OpenAI API Key",
@@ -122,7 +123,8 @@
       "smartestSlow": "가장 똑똑 · 느림",
       "premium": "프리미엄",
       "paidOnly": "유료",
-      "limitedFree": "무료 한도 적음"
+      "limitedFree": "무료 한도 적음",
+      "custom": "사용자 지정"
     },
     "prompt": {
       "title": "AI 정리 Prompt",
@@ -241,6 +243,22 @@
     },
     "llm": {
       "title": "텍스트 정리"
+    },
+    "fork": {
+      "sttProviderLabel": "음성 텍스트 변환 서비스",
+      "sttProviderDescription": "Groq는 무료 사용량이 있습니다. OpenRouter는 여러 음성 모델을 제공합니다. Deepgram은 본인의 Deepgram 키를 사용합니다.",
+      "keyTitle": "{provider} API 키",
+      "keyNote": "키는 이 Mac의 키체인에만 저장되며 다른 곳으로 전송되지 않습니다.",
+      "openrouterKeyShared": "같은 OpenRouter 키를 텍스트 정리에도 사용합니다.",
+      "getKey": "키 받기",
+      "customModelLabel": "사용자 지정 모델 ID",
+      "customModelHint": "목록에 없는 모델: 제공업체 페이지의 모델 ID를 붙여넣고 \"사용\"을 누르세요.",
+      "useModel": "사용",
+      "placeholderOpenrouterLlm": "예: anthropic/claude-sonnet-5.5",
+      "placeholderOpenrouterStt": "예: openai/whisper-large-v3",
+      "placeholderDeepgram": "예: nova-3",
+      "modelIdEmpty": "모델 ID를 입력하세요.",
+      "groqKeyScope": "Groq 키는 음성 텍스트 변환이나 텍스트 정리에 Groq를 사용할 때만 필요합니다."
     }
   },
   "dashboard": {

@@ -87,7 +87,8 @@
       "anthropic": "Anthropic",
       "gemini": "Google Gemini（免费额度）",
       "groqNote": "使用语音转录的 Groq API Key（已设置）",
-      "groqNoteNotSet": "使用语音转录的 Groq API Key（尚未设置，请先到上方“语音转录”填入）"
+      "groqNoteNotSet": "使用语音转录的 Groq API Key（尚未设置，请先到上方“语音转录”填入）",
+      "openrouter": "OpenRouter"
     },
     "providerApiKey": {
       "openaiTitle": "OpenAI API Key",
@@ -122,7 +123,8 @@
       "smartestSlow": "最聪明 · 较慢",
       "premium": "高品质",
       "paidOnly": "需付费",
-      "limitedFree": "免费额度少"
+      "limitedFree": "免费额度少",
+      "custom": "自定义"
     },
     "prompt": {
       "title": "AI 整理 Prompt",
@@ -241,6 +243,22 @@
     },
     "llm": {
       "title": "文字整理"
+    },
+    "fork": {
+      "sttProviderLabel": "语音转文字服务",
+      "sttProviderDescription": "Groq 有免费额度；OpenRouter 可用多家语音模型；Deepgram 用你自己的 Deepgram 密钥。",
+      "keyTitle": "{provider} API 密钥",
+      "keyNote": "密钥只保存在这台 Mac 的钥匙串，不会上传到别处。",
+      "openrouterKeyShared": "同一把 OpenRouter 密钥也用于文字整理。",
+      "getKey": "获取密钥",
+      "customModelLabel": "自定义模型 ID",
+      "customModelHint": "列表外的模型：粘贴服务商页面上的模型 ID，再按“使用”。",
+      "useModel": "使用",
+      "placeholderOpenrouterLlm": "例如 anthropic/claude-sonnet-5.5",
+      "placeholderOpenrouterStt": "例如 openai/whisper-large-v3",
+      "placeholderDeepgram": "例如 nova-3",
+      "modelIdEmpty": "模型 ID 不能为空。",
+      "groqKeyScope": "只有语音转文字或文字整理服务是 Groq 时才需要 Groq 密钥。"
     }
   },
   "dashboard": {

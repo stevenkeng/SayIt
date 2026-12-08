@@ -1,6 +1,59 @@
+import type { TranscriptionLocale } from "../i18n/languageConfig";
+
 // ── LLM Provider ──────────────────────────────────────────
 
-export type LlmProviderId = "groq" | "openai" | "anthropic" | "gemini";
+export type LlmProviderId = "groq" | "openai" | "anthropic" | "gemini" | "openrouter";
+
+// ── Fork：以 model id 前綴標示服務 ─────────────────────────
+// OpenRouter 可用任何模型 slug（LLM 與語音轉錄共用一把金鑰）；Deepgram 只做語音轉錄。
+
+export const OPENROUTER_MODEL_PREFIX = "openrouter:";
+export const DEEPGRAM_MODEL_PREFIX = "deepgram:";
+
+export type OpenRouterModelId = `openrouter:${string}`;
+export type DeepgramModelId = `deepgram:${string}`;
+
+/** 語音轉錄服務 */
+export type SttProviderId = "groq" | "openrouter" | "deepgram";
+
+/** 鑰匙圈／設定檔裡每把金鑰的服務 id */
+export type ApiKeyProviderId = LlmProviderId | "deepgram";
+
+export function isOpenRouterModelId(id: string): id is OpenRouterModelId {
+  return typeof id === "string" && id.startsWith(OPENROUTER_MODEL_PREFIX) && id.length > OPENROUTER_MODEL_PREFIX.length;
+}
+
+export function isDeepgramModelId(id: string): id is DeepgramModelId {
+  return typeof id === "string" && id.startsWith(DEEPGRAM_MODEL_PREFIX) && id.length > DEEPGRAM_MODEL_PREFIX.length;
+}
+
+/** 送給服務的模型名稱（去掉 fork 用的前綴） */
+export function getApiModelName(id: string): string {
+  if (isOpenRouterModelId(id)) return id.slice(OPENROUTER_MODEL_PREFIX.length);
+  if (isDeepgramModelId(id)) return id.slice(DEEPGRAM_MODEL_PREFIX.length);
+  return id;
+}
+
+/**
+ * Deepgram 的語言代碼（BCP-47）。繁中／簡中要分開送；自動偵測回 null（改送 detect_language）。
+ * 廣東話用 zh-HK（Deepgram 的粵語代碼）。
+ */
+export function getDeepgramLanguageCode(locale: TranscriptionLocale): string | null {
+  switch (locale) {
+    case "auto":
+      return null;
+    case "yue":
+      return "zh-HK";
+    default:
+      return locale;
+  }
+}
+
+export function getSttProviderForModel(id: string): SttProviderId {
+  if (isOpenRouterModelId(id)) return "openrouter";
+  if (isDeepgramModelId(id)) return "deepgram";
+  return "groq";
+}
 
 export const DEFAULT_LLM_PROVIDER_ID: LlmProviderId = "groq";
 
@@ -14,12 +67,19 @@ export type LlmModelId =
   | "gpt-5.6-luna"
   | "claude-haiku-5-5"
   | "claude-haiku-4-5-20251001"
+  | "claude-sonnet-5-5"
+  | "claude-opus-5-5"
   | "gemini-3.5-flash-lite"
-  | "gemini-3.6-flash";
+  | "gemini-3.6-flash"
+  | OpenRouterModelId;
 
 // ── Whisper 模型（語音轉錄用）─────────────────────────────
 
-export type WhisperModelId = "whisper-large-v3" | "whisper-large-v3-turbo";
+export type WhisperModelId =
+  | "whisper-large-v3"
+  | "whisper-large-v3-turbo"
+  | OpenRouterModelId
+  | DeepgramModelId;
 
 interface BaseModelConfig {
   displayName: string;
@@ -48,6 +108,7 @@ export interface LlmModelConfig extends BaseModelConfig {
 
 export interface WhisperModelConfig {
   id: WhisperModelId;
+  sttProviderId: SttProviderId;
   displayName: string;
   costPerHour: number;
   freeQuotaRpd: number;
@@ -221,11 +282,85 @@ export const LLM_MODEL_LIST: LlmModelConfig[] = [
     freeQuotaTpd: 0,
     isDefault: false,
   },
+  {
+    id: "claude-sonnet-5-5",
+    providerId: "anthropic",
+    freeTier: "none",
+    displayName: "Claude Sonnet 5.5",
+    badgeKey: "settings.modelBadge.premium",
+    speedTps: 0,
+    inputCostPerMillion: 2.0,
+    outputCostPerMillion: 10.0,
+    freeQuotaRpd: 0,
+    freeQuotaTpd: 0,
+    isDefault: false,
+  },
+  {
+    id: "claude-opus-5-5",
+    providerId: "anthropic",
+    freeTier: "none",
+    displayName: "Claude Opus 5.5",
+    badgeKey: "settings.modelBadge.premium",
+    speedTps: 0,
+    inputCostPerMillion: 4.0,
+    outputCostPerMillion: 20.0,
+    freeQuotaRpd: 0,
+    freeQuotaTpd: 0,
+    isDefault: false,
+  },
+  // ── OpenRouter（付費；清單外的模型可在設定頁輸入 slug）──
+  // slug 與價格取自 https://openrouter.ai/api/v1/models（2026-12-08）
+  openRouterPreset("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "settings.modelBadge.fastCheap", 0.1, 0.5, true),
+  openRouterPreset("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5", "settings.modelBadge.premium", 2.0, 10.0),
+  openRouterPreset("anthropic/claude-opus-5.5", "Claude Opus 5.5", "settings.modelBadge.premium", 4.0, 20.0),
+  openRouterPreset("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "settings.modelBadge.fastCheap", 0.3, 2.5),
+  openRouterPreset("qwen/qwen3.8-27b", "Qwen3.8 27B", "settings.modelBadge.fastCheap", 0.06, 1.96),
 ];
+
+function openRouterPreset(
+  slug: string,
+  displayName: string,
+  badgeKey: string,
+  inputCostPerMillion: number,
+  outputCostPerMillion: number,
+  isDefault = false,
+): LlmModelConfig {
+  return {
+    id: `${OPENROUTER_MODEL_PREFIX}${slug}`,
+    providerId: "openrouter",
+    freeTier: "none",
+    displayName,
+    badgeKey,
+    speedTps: 0,
+    inputCostPerMillion,
+    outputCostPerMillion,
+    freeQuotaRpd: 0,
+    freeQuotaTpd: 0,
+    isDefault,
+  };
+}
+
+/** 清單外的 OpenRouter slug：價格未知，顯示 0 */
+function customOpenRouterLlmConfig(id: OpenRouterModelId): LlmModelConfig {
+  return {
+    id,
+    providerId: "openrouter",
+    freeTier: "none",
+    displayName: getApiModelName(id),
+    badgeKey: "settings.modelBadge.custom",
+    speedTps: 0,
+    inputCostPerMillion: 0,
+    outputCostPerMillion: 0,
+    freeQuotaRpd: 0,
+    freeQuotaTpd: 0,
+    isDefault: false,
+  };
+}
 
 export const WHISPER_MODEL_LIST: WhisperModelConfig[] = [
   {
     id: "whisper-large-v3",
+    sttProviderId: "groq",
     displayName: "Whisper Large V3",
     costPerHour: 0.111,
     freeQuotaRpd: 2_000,
@@ -234,24 +369,73 @@ export const WHISPER_MODEL_LIST: WhisperModelConfig[] = [
   },
   {
     id: "whisper-large-v3-turbo",
+    sttProviderId: "groq",
     displayName: "Whisper Large V3 Turbo",
     costPerHour: 0.04,
     freeQuotaRpd: 2_000,
     freeQuotaAudioSecondsPerDay: 28_800,
     isDefault: false,
   },
+  // ── OpenRouter（slug 與每小時價格取自 /api/v1/models?output_modalities=transcription，2026-12-08）──
+  sttPreset("openrouter:openai/whisper-large-v3", "openrouter", "Whisper Large V3", 0.027, true),
+  sttPreset("openrouter:openai/gpt-4o-transcribe", "openrouter", "GPT-4o Transcribe", 0),
+  sttPreset("openrouter:deepgram/nova-3", "openrouter", "Deepgram Nova-3", 0.258),
+  sttPreset("openrouter:x-ai/grok-stt-2.0", "openrouter", "Grok STT 2.0", 0.1),
+  // ── Deepgram 直連（自己的 Deepgram 金鑰與免費額度）──
+  sttPreset("deepgram:nova-3", "deepgram", "Nova-3", 0.258, true),
 ];
+
+function sttPreset(
+  id: OpenRouterModelId | DeepgramModelId,
+  sttProviderId: SttProviderId,
+  displayName: string,
+  costPerHour: number,
+  isDefault = false,
+): WhisperModelConfig {
+  return {
+    id,
+    sttProviderId,
+    displayName,
+    costPerHour,
+    freeQuotaRpd: 0,
+    freeQuotaAudioSecondsPerDay: 0,
+    isDefault,
+  };
+}
+
+/** 清單外的語音模型：價格未知，顯示 0 */
+function customSttConfig(id: OpenRouterModelId | DeepgramModelId): WhisperModelConfig {
+  return sttPreset(id, getSttProviderForModel(id), getApiModelName(id), 0);
+}
 
 // ── Lookup helpers ────────────────────────────────────────
 
 export function findLlmModelConfig(id: string): LlmModelConfig | undefined {
-  return LLM_MODEL_LIST.find((m) => m.id === id);
+  const known = LLM_MODEL_LIST.find((m) => m.id === id);
+  if (known) return known;
+  return isOpenRouterModelId(id) ? customOpenRouterLlmConfig(id) : undefined;
 }
 
 export function findWhisperModelConfig(
   id: string,
 ): WhisperModelConfig | undefined {
-  return WHISPER_MODEL_LIST.find((m) => m.id === id);
+  const known = WHISPER_MODEL_LIST.find((m) => m.id === id);
+  if (known) return known;
+  if (isOpenRouterModelId(id) || isDeepgramModelId(id)) return customSttConfig(id);
+  return undefined;
+}
+
+export function getWhisperModelListByProvider(
+  sttProviderId: SttProviderId,
+): WhisperModelConfig[] {
+  return WHISPER_MODEL_LIST.filter((m) => m.sttProviderId === sttProviderId);
+}
+
+export function getDefaultWhisperModelIdForProvider(
+  sttProviderId: SttProviderId,
+): WhisperModelId {
+  const list = getWhisperModelListByProvider(sttProviderId);
+  return list.find((m) => m.isDefault)?.id ?? list[0]?.id ?? DEFAULT_WHISPER_MODEL_ID;
 }
 
 export function getModelListByProvider(

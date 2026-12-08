@@ -141,7 +141,7 @@ export async function enhanceText(
       ...init,
       signal: options?.signal,
     }),
-    getProviderTimeout(providerId),
+    getProviderTimeout(providerId, modelId),
     options?.signal,
   );
 
