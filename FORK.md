@@ -1,0 +1,53 @@
+# SayIt Fork
+
+A personal fork of [chenjackle45/SayIt](https://github.com/chenjackle45/SayIt) (MIT). It is for
+personal use and is not sent back to the upstream repository.
+
+## What is different
+
+| Area | Upstream | Fork |
+|------|----------|------|
+| Speech-to-text | Groq only | Groq, OpenRouter (Whisper, GPT-4o Transcribe, Nova-3, Grok STT, or any model id) or Deepgram (Nova-3, or any model id) |
+| Text cleanup | Groq, OpenAI, Anthropic, Gemini | The same, plus OpenRouter (presets or any model slug), plus Claude Sonnet 5.5 and Opus 5.5 on Anthropic |
+| Notch HUD | Fixed 40 px gap in the middle | The gap follows the real notch width, so the right side is not hidden |
+| App identity | `tw.jackle.sayit`, Developer ID | `io.github.stevenkeng.sayit`, self-signed certificate |
+| API keys | iCloud keychain group of the author's team | Local login keychain of the Mac (no iCloud sync, no iOS app) |
+| Crash reports | Sentry | None: release builds refuse a Sentry DSN |
+| Updates | Releases of the upstream repository | Releases of this repository |
+| Issue links | Upstream issues | Issues of this repository |
+
+The fork installs next to the upstream app; both can stay installed. On its first launch the
+fork copies the upstream app's data (history, dictionary, settings) once, after the upstream app
+has quit. API keys are not copied: enter them again in Settings.
+
+## Install
+
+1. Download the `.dmg` from the latest release and drag the app to Applications.
+2. The app is not notarized. The first time, open it, then go to System Settings → Privacy &
+   Security and press "Open Anyway".
+3. Grant the microphone, accessibility and input monitoring permissions when SayIt asks.
+
+Updates signed with the same certificate keep these permissions.
+
+## Sync with upstream
+
+```sh
+git fetch upstream
+git merge upstream/main         # resolve conflicts; fork code is marked "Fork："
+pnpm test && (cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings && cargo test)
+git push origin main
+```
+
+The `upstream` remote has no push URL (`DISABLED_no_push_to_upstream`), so a push cannot reach
+the upstream repository.
+
+## Release
+
+On the Mac mini: `scripts/release-fork.sh X.Y.Z-fork.N "notes"`. Use the upstream version for
+X.Y.Z and count N up from 1 for each fork release of that version. The script bumps the version,
+builds, signs, checks the bundle and publishes the release with `latest.json` for the updater.
+
+The secrets stay outside the repository, in `~/.config/sayit-fork/` on the mini (a copy is on
+the desktop): the updater key and the signing certificate. If the updater key is lost, installed
+apps cannot update any more. If the signing certificate is lost, the next update needs the
+permissions granted again.
