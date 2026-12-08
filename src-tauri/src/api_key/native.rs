@@ -177,10 +177,8 @@ mod tests {
                 .collect();
             unsafe {
                 assert_eq!(sync.len(), 3);
-                for (key, expected) in [
-                    (kSecAttrService, SYNC_SERVICE),
-                    (kSecAttrAccount, account),
-                ] {
+                for (key, expected) in [(kSecAttrService, SYNC_SERVICE), (kSecAttrAccount, account)]
+                {
                     assert_eq!(
                         sync[&CFString::wrap_under_get_rule(key).to_string()]
                             .downcast::<CFString>()

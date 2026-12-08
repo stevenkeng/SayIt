@@ -221,7 +221,8 @@ fn remove_spaces_between_cjk(text: &str) -> String {
                 .map_or(chars.len(), |offset| index + offset);
             let before = result.chars().last();
             let after = chars.get(run_end).copied();
-            let between_cjk = matches!((before, after), (Some(b), Some(a)) if is_cjk_char(b) && is_cjk_char(a));
+            let between_cjk =
+                matches!((before, after), (Some(b), Some(a)) if is_cjk_char(b) && is_cjk_char(a));
             if !between_cjk {
                 result.extend(&chars[index..run_end]);
             }
@@ -1235,7 +1236,10 @@ mod tests {
 
     #[test]
     fn stt_target_routes_by_model_prefix() {
-        assert_eq!(stt_target("whisper-large-v3"), SttTarget::Groq("whisper-large-v3"));
+        assert_eq!(
+            stt_target("whisper-large-v3"),
+            SttTarget::Groq("whisper-large-v3")
+        );
         assert_eq!(
             stt_target("openrouter:openai/whisper-large-v3"),
             SttTarget::OpenRouter("openai/whisper-large-v3")
@@ -1249,7 +1253,9 @@ mod tests {
         assert!(with_language.contains(&("model", "nova-3".to_string())));
         assert!(with_language.contains(&("language", "zh-TW".to_string())));
         assert!(with_language.contains(&("smart_format", "true".to_string())));
-        assert!(!with_language.iter().any(|(key, _)| *key == "detect_language"));
+        assert!(!with_language
+            .iter()
+            .any(|(key, _)| *key == "detect_language"));
 
         let auto = deepgram_query("nova-3", None, None);
         assert!(auto.contains(&("detect_language", "true".to_string())));
@@ -1271,7 +1277,11 @@ mod tests {
         let nova2 = deepgram_query("nova-2", Some("zh-TW"), Some(&terms));
         assert!(!nova2.iter().any(|(key, _)| *key == "keyterm"));
 
-        let long_terms = vec!["長".repeat(MAX_DEEPGRAM_KEYTERM_CHARS), "短詞".to_string(), "  ".to_string()];
+        let long_terms = vec![
+            "長".repeat(MAX_DEEPGRAM_KEYTERM_CHARS),
+            "短詞".to_string(),
+            "  ".to_string(),
+        ];
         let query = deepgram_query("nova-3", None, Some(&long_terms));
         let keyterms: Vec<&String> = query
             .iter()
@@ -1287,7 +1297,10 @@ mod tests {
             r#"{"metadata":{},"results":{"channels":[{"alternatives":[{"transcript":" 今天 天氣 很 好 ， 我們 去 SayIt app 吧 ","confidence":0.9}]}]}}"#,
         )
         .unwrap();
-        assert_eq!(parse_deepgram_transcript(json), "今天天氣很好，我們去 SayIt app 吧");
+        assert_eq!(
+            parse_deepgram_transcript(json),
+            "今天天氣很好，我們去 SayIt app 吧"
+        );
 
         let empty: DeepgramResponse =
             serde_json::from_str(r#"{"results":{"channels":[]}}"#).unwrap();
