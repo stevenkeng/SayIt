@@ -52,6 +52,7 @@ The fork version is only in `src-tauri/tauri.fork-release.conf.json`. `tauri.con
 `package.json` keep the upstream version, so a merge from upstream does not conflict on it.
 
 The secrets stay outside the repository, in `~/.config/sayit-fork/` on the mini (a copy is on
-the desktop): the updater key and the signing certificate. If the updater key is lost, installed
+the desktop): the updater key (`updater2.key` and its password file) and the signing
+certificate. If the updater key is lost, installed
 apps cannot update any more. If the signing certificate is lost, the next update needs the
 permissions granted again.

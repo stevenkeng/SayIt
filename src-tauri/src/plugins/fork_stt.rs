@@ -33,7 +33,10 @@ pub fn stt_target(model: &str) -> SttTarget<'_> {
 
 /// multipart 服務（Groq／OpenRouter）的端點與 response_format。
 /// OpenRouter 只有 OpenAI 相容供應商支援 verbose_json，一律用預設 json。
-pub fn multipart_endpoint(target: SttTarget<'_>, groq_url: &'static str) -> (&'static str, &'static str) {
+pub fn multipart_endpoint(
+    target: SttTarget<'_>,
+    groq_url: &'static str,
+) -> (&'static str, &'static str) {
     match target {
         SttTarget::OpenRouter(_) => (OPENROUTER_STT_URL, "json"),
         _ => (groq_url, "verbose_json"),
@@ -251,7 +254,10 @@ mod tests {
         assert_eq!(request.headers()["Content-Type"], "audio/wav");
         assert_eq!(request.url().host_str(), Some("api.deepgram.com"));
         assert_eq!(request.url().path(), "/v1/listen");
-        assert_eq!(request.body().and_then(|b| b.as_bytes()), Some(&[1u8, 2, 3][..]));
+        assert_eq!(
+            request.body().and_then(|b| b.as_bytes()),
+            Some(&[1u8, 2, 3][..])
+        );
     }
 
     #[test]

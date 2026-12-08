@@ -23,7 +23,12 @@ pub fn top_left_y(primary_height: f64, frame_y: f64, frame_height: f64) -> f64 {
 /// 用 macOS 12+ 的 `auxiliaryTopLeftArea`／`auxiliaryTopRightArea`；較舊系統回 None。
 /// 由同步 command 呼叫（Tauri 在主執行緒執行），AppKit 呼叫在自己的 autorelease pool 裡。
 #[cfg(target_os = "macos")]
-pub fn notch_width_for_screen(origin_x: f64, origin_y: f64, width: f64, height: f64) -> Option<f64> {
+pub fn notch_width_for_screen(
+    origin_x: f64,
+    origin_y: f64,
+    width: f64,
+    height: f64,
+) -> Option<f64> {
     use objc::runtime::{Class, Object, BOOL, NO};
 
     #[repr(C)]
@@ -91,7 +96,12 @@ pub fn notch_width_for_screen(origin_x: f64, origin_y: f64, width: f64, height: 
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn notch_width_for_screen(_origin_x: f64, _origin_y: f64, _width: f64, _height: f64) -> Option<f64> {
+pub fn notch_width_for_screen(
+    _origin_x: f64,
+    _origin_y: f64,
+    _width: f64,
+    _height: f64,
+) -> Option<f64> {
     None
 }
 

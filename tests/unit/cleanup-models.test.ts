@@ -44,7 +44,7 @@ it('CLI 正式載入、唯讀副本、所有模型、原始回應與失敗統計
   expect(result.status,result.stderr).toBe(0);expect(result.stdout).toContain('實際呼叫 0 次');expect(result.stdout).toContain(`備妥全部金鑰後 ${ALL_MODEL_CALLS} 次`);expect(result.stdout).toContain('未測：沒有金鑰');expect(fs.existsSync(env.CLEANUP_MODELS_OUT)).toBe(false);
   result=run();expect(result.status,result.stderr).toBe(0);
   let summary=JSON.parse(fs.readFileSync(path.join(env.CLEANUP_MODELS_OUT,'summary.json'),'utf8'));
-  expect(summary.calls).toBe(9);expect(summary.results).toHaveLength(9);expect(summary.results[0]).toMatchObject({formatFailures:0,requestFailures:0,hits:0,passed:false});
+  expect(summary.calls).toBe(9);expect(summary.results).toHaveLength(LLM_MODEL_LIST.length);expect(summary.results[0]).toMatchObject({formatFailures:0,requestFailures:0,hits:0,passed:false});
   const raw=fs.readFileSync(path.join(env.CLEANUP_MODELS_OUT,'qwen_qwen3.8-27b/1-label.raw.txt'),'utf8');expect(raw).toContain('choices');expect(raw).toContain('common');expect(raw).toContain('***');expect(raw).not.toContain('test-key');expect(JSON.parse(raw).echoTerm).toBe('inside');
   for(const [mode,format,request] of [['invalid',3,0],['error',0,3],['http',0,3]] as const){
    result=run([],{CASE:mode});expect(result.status,result.stderr).toBe(0);

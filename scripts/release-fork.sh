@@ -10,7 +10,8 @@
 # so tauri.conf.json and package.json keep upstream's version and never conflict on a merge.
 #
 # Needs, outside the repo:
-#   ~/.config/sayit-fork/updater.key                 updater private key (minisign, empty password)
+#   ~/.config/sayit-fork/updater2.key                updater private key (minisign)
+#   ~/.config/sayit-fork/updater2.key.password       its password
 #   ~/.config/sayit-fork/signing/keychain-password   password of the signing keychain
 #   ~/.config/sayit-fork/signing/cert.pem            public certificate (attached to the release)
 #   ~/Library/Keychains/sayit-fork-signing.keychain-db  holds "SayIt Fork Self-Signed"
@@ -60,7 +61,7 @@ for env_file in .env*; do
   fi
 done
 
-for file in "$CONFIG_DIR/updater.key" "$CONFIG_DIR/signing/keychain-password" "$CONFIG_DIR/signing/cert.pem" "$KEYCHAIN"; do
+for file in "$CONFIG_DIR/updater2.key" "$CONFIG_DIR/updater2.key.password" "$CONFIG_DIR/signing/keychain-password" "$CONFIG_DIR/signing/cert.pem" "$KEYCHAIN"; do
   [[ -f "$file" ]] || die "missing $file"
 done
 
@@ -97,9 +98,9 @@ security unlock-keychain -p "$(cat "$CONFIG_DIR/signing/keychain-password")" "$K
 # ── Build (.app and updater archive; the DMG is made below with hdiutil,
 #    because Tauri's DMG step needs Finder and fails over ssh) ──
 export APPLE_SIGNING_IDENTITY="$IDENTITY"
-TAURI_SIGNING_PRIVATE_KEY="$(cat "$CONFIG_DIR/updater.key")"
-export TAURI_SIGNING_PRIVATE_KEY
-export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+TAURI_SIGNING_PRIVATE_KEY="$(cat "$CONFIG_DIR/updater2.key")"
+TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$CONFIG_DIR/updater2.key.password")"
+export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
 rm -rf "$BUNDLE_DIR/macos" "$BUNDLE_DIR/dmg" dist
 pnpm install --frozen-lockfile
@@ -111,7 +112,7 @@ TARBALL="$APP.tar.gz"
 
 # ── Verify the build ───────────────────────────────────────
 codesign --verify --deep --strict "$APP" || die "signature does not verify"
-codesign -dv "$APP" 2>&1 | grep -q "Authority=$IDENTITY" || die "not signed by $IDENTITY"
+codesign -dvv "$APP" 2>&1 | grep -q "Authority=$IDENTITY" || die "not signed by $IDENTITY"
 [[ "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")" == "$BUNDLE_ID" ]] || die "wrong bundle id"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" == "$VERSION" ]] || die "wrong version in Info.plist"
 # The frontend is compressed inside the binary: check the uncompressed Vite output too.
