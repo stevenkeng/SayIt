@@ -16,10 +16,12 @@ import {
 } from "../../src/lib/modelRegistry";
 import {
   buildFetchParams,
+  getClaudeThinkingRule,
   getProviderIdForModel,
   getProviderTimeout,
   parseProviderResponse,
   type LlmChatRequest,
+  type RequestThinkingLevel,
 } from "../../src/lib/llmProvider";
 
 const KEY = "fake-key-for-tests";
@@ -34,6 +36,10 @@ function request(model: string, maxTokens = 2048): LlmChatRequest {
     temperature: 0.1,
     maxTokens,
   };
+}
+
+function thinkingRequest(model: string, thinking: RequestThinkingLevel, maxTokens = 2048): LlmChatRequest {
+  return { ...request(model, maxTokens), thinking };
 }
 
 function bodyOf(init: RequestInit): Record<string, unknown> {
@@ -103,9 +109,27 @@ describe("fork：Deepgram 語言代碼", () => {
   });
 });
 
+describe("fork：Claude 思考規則", () => {
+  it.each([
+    ["claude-opus-5-5", "alwaysOn"],
+    ["anthropic/claude-opus-5.5", "alwaysOn"],
+    ["claude-sonnet-5-5", "betweenTools"],
+    ["anthropic/claude-sonnet-5.5", "betweenTools"],
+    ["claude-haiku-5-5", "alwaysOff"],
+    ["anthropic/claude-haiku-5.5", "alwaysOff"],
+    ["claude-opus-5", "optional"],
+    ["claude-opus-5-20260723", "optional"],
+    ["anthropic/claude-sonnet-5", "optional"],
+    ["claude-haiku-4-5-20251001", null],
+    ["google/gemini-3.5-flash-lite", null],
+  ])("%s → %s", (model, rule) => {
+    expect(getClaudeThinkingRule(model)).toBe(rule);
+  });
+});
+
 describe("fork：Claude Sonnet／Opus 5.5 直連請求", () => {
-  it.each(["claude-sonnet-5-5", "claude-opus-5-5"])("%s：不送 temperature、effort low、伺服器備援", (model) => {
-    const { init } = buildFetchParams("anthropic", request(model), KEY);
+  it("Opus 5.5 關不掉思考：關閉時用最低 effort、伺服器備援", () => {
+    const { init } = buildFetchParams("anthropic", request("claude-opus-5-5"), KEY);
     const body = bodyOf(init);
     const headers = init.headers as Record<string, string>;
     expect(body.temperature).toBeUndefined();
@@ -116,9 +140,60 @@ describe("fork：Claude Sonnet／Opus 5.5 直連請求", () => {
     expect(body.max_tokens).toBe(4096);
   });
 
+  it("Opus 5.5 思考強度照設定", () => {
+    const body = bodyOf(buildFetchParams("anthropic", thinkingRequest("claude-opus-5-5", "high"), KEY).init);
+    expect(body.output_config).toEqual({ effort: "high" });
+  });
+
+  it("Sonnet 5.5 關閉：送 between_tools，不送 effort、沒有伺服器備援", () => {
+    const { init } = buildFetchParams("anthropic", request("claude-sonnet-5-5"), KEY);
+    const body = bodyOf(init);
+    expect(body.temperature).toBeUndefined();
+    expect(body.thinking).toEqual({ type: "between_tools" });
+    expect(body.output_config).toBeUndefined();
+    expect(body.fallbacks).toBeUndefined();
+    expect((init.headers as Record<string, string>)["anthropic-beta"]).toBeUndefined();
+    expect(body.max_tokens).toBe(2048);
+  });
+
+  it("Sonnet 5.5 開啟：effort 照設定、伺服器備援、max_tokens 至少 4096", () => {
+    const { init } = buildFetchParams("anthropic", thinkingRequest("claude-sonnet-5-5", "medium"), KEY);
+    const body = bodyOf(init);
+    expect(body.thinking).toBeUndefined();
+    expect(body.output_config).toEqual({ effort: "medium" });
+    expect(body.fallbacks).toBe("default");
+    expect((init.headers as Record<string, string>)["anthropic-beta"]).toBe("server-side-fallback-2026-07-01");
+    expect(body.max_tokens).toBe(4096);
+  });
+
   it("較大的 max_tokens 原樣保留", () => {
     const body = bodyOf(buildFetchParams("anthropic", request("claude-opus-5-5", 8192), KEY).init);
     expect(body.max_tokens).toBe(8192);
+  });
+
+  it.each(["claude-opus-5", "claude-sonnet-5"])("%s 關閉：disabled、effort high、不送 temperature", (model) => {
+    const { init } = buildFetchParams("anthropic", request(model), KEY);
+    const body = bodyOf(init);
+    expect(body.temperature).toBeUndefined();
+    expect(body.thinking).toEqual({ type: "disabled" });
+    expect(body.output_config).toEqual({ effort: "high" });
+    expect(body.fallbacks).toBeUndefined();
+    expect((init.headers as Record<string, string>)["anthropic-beta"]).toBeUndefined();
+    expect(body.max_tokens).toBe(2048);
+  });
+
+  it.each(["claude-opus-5", "claude-sonnet-5"])("%s 開啟：adaptive、effort 照設定、max_tokens 至少 4096", (model) => {
+    const body = bodyOf(buildFetchParams("anthropic", thinkingRequest(model, "low"), KEY).init);
+    expect(body.thinking).toEqual({ type: "adaptive" });
+    expect(body.output_config).toEqual({ effort: "low" });
+    expect(body.fallbacks).toBeUndefined();
+    expect(body.max_tokens).toBe(4096);
+  });
+
+  it("Haiku 5.5 不看思考設定，一律關閉", () => {
+    const body = bodyOf(buildFetchParams("anthropic", thinkingRequest("claude-haiku-5-5", "high"), KEY).init);
+    expect(body.thinking).toEqual({ type: "disabled" });
+    expect(body.output_config).toBeUndefined();
   });
 
   it("Haiku 5.5 維持上游行為：關閉思考、沒有 beta 標頭", () => {
@@ -144,6 +219,12 @@ describe("fork：Claude Sonnet／Opus 5.5 直連請求", () => {
     expect(getProviderTimeout("groq", "qwen/qwen3.8-27b")).toBe(15_000);
     expect(getProviderTimeout("groq")).toBe(15_000);
   });
+
+  it("開啟思考時一律等 60 秒", () => {
+    expect(getProviderTimeout("openrouter", "openrouter:google/gemini-3.5-flash-lite", "low")).toBe(60_000);
+    expect(getProviderTimeout("openrouter", "openrouter:google/gemini-3.5-flash-lite", "minimal")).toBe(60_000);
+    expect(getProviderTimeout("openrouter", "openrouter:google/gemini-3.5-flash-lite", "off")).toBe(30_000);
+  });
 });
 
 describe("fork：OpenRouter 文字整理請求", () => {
@@ -154,8 +235,35 @@ describe("fork：OpenRouter 文字整理請求", () => {
     const body = bodyOf(init);
     expect(body.model).toBe("google/gemini-3.5-flash-lite");
     expect(body.temperature).toBe(0.1);
-    expect(body.reasoning).toBeUndefined();
+    expect(body.reasoning).toEqual({ effort: "none" });
     expect(body.max_tokens).toBe(2048);
+  });
+
+  it("其他模型開啟思考：effort 照設定、不回推理文字、max_tokens 至少 4096", () => {
+    const body = bodyOf(buildFetchParams("openrouter", thinkingRequest("openrouter:openai/gpt-6-sol", "medium"), KEY).init);
+    expect(body.temperature).toBe(0.1);
+    expect(body.reasoning).toEqual({ effort: "medium", exclude: true });
+    expect(body.max_tokens).toBe(4096);
+  });
+
+  it("強制思考的模型重送時用 minimal", () => {
+    const body = bodyOf(buildFetchParams("openrouter", thinkingRequest("openrouter:google/gemini-3.5-flash-lite", "minimal"), KEY).init);
+    expect(body.reasoning).toEqual({ effort: "minimal", exclude: true });
+  });
+
+  it.each(["openrouter:anthropic/claude-opus-5", "openrouter:anthropic/claude-sonnet-5"])("%s：關閉送 enabled false，開啟照設定", (model) => {
+    const off = bodyOf(buildFetchParams("openrouter", request(model), KEY).init);
+    expect(off.temperature).toBeUndefined();
+    expect(off.reasoning).toEqual({ enabled: false });
+    expect(off.max_tokens).toBe(2048);
+    const on = bodyOf(buildFetchParams("openrouter", thinkingRequest(model, "high"), KEY).init);
+    expect(on.reasoning).toEqual({ effort: "high", exclude: true });
+    expect(on.max_tokens).toBe(4096);
+  });
+
+  it("Sonnet 5.5 在 OpenRouter 上關不掉：關閉時用最低強度", () => {
+    const body = bodyOf(buildFetchParams("openrouter", request("openrouter:anthropic/claude-sonnet-5.5"), KEY).init);
+    expect(body.reasoning).toEqual({ effort: "low", exclude: true });
   });
 
   it("Claude Sonnet／Opus：不送 temperature、低強度思考、max_tokens 至少 4096", () => {

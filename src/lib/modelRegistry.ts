@@ -73,6 +73,8 @@ export type LlmModelId =
   | "claude-haiku-4-5-20251001"
   | "claude-sonnet-5-5"
   | "claude-opus-5-5"
+  | "claude-opus-5"
+  | "claude-sonnet-5"
   | "gemini-3.5-flash-lite"
   | "gemini-3.6-flash"
   | OpenRouterModelId;
@@ -311,11 +313,40 @@ export const LLM_MODEL_LIST: LlmModelConfig[] = [
     freeQuotaTpd: 0,
     isDefault: false,
   },
+  // Fork：上一代 Opus／Sonnet 可以關閉思考，關閉時比 5.5 快（id 取自官方模型表，2026-12-09）
+  {
+    id: "claude-opus-5",
+    providerId: "anthropic",
+    freeTier: "none",
+    displayName: "Claude Opus 5",
+    badgeKey: "settings.modelBadge.premium",
+    speedTps: 0,
+    inputCostPerMillion: 5.0,
+    outputCostPerMillion: 25.0,
+    freeQuotaRpd: 0,
+    freeQuotaTpd: 0,
+    isDefault: false,
+  },
+  {
+    id: "claude-sonnet-5",
+    providerId: "anthropic",
+    freeTier: "none",
+    displayName: "Claude Sonnet 5",
+    badgeKey: "settings.modelBadge.premium",
+    speedTps: 0,
+    inputCostPerMillion: 2.0,
+    outputCostPerMillion: 10.0,
+    freeQuotaRpd: 0,
+    freeQuotaTpd: 0,
+    isDefault: false,
+  },
   // ── OpenRouter（付費；清單外的模型可在設定頁輸入 slug）──
   // slug 與價格取自 https://openrouter.ai/api/v1/models（2026-12-08）
   openRouterPreset("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "settings.modelBadge.fastCheap", 0.1, 0.5, true),
   openRouterPreset("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5", "settings.modelBadge.premium", 2.0, 10.0),
   openRouterPreset("anthropic/claude-opus-5.5", "Claude Opus 5.5", "settings.modelBadge.premium", 4.0, 20.0),
+  openRouterPreset("anthropic/claude-opus-5", "Claude Opus 5", "settings.modelBadge.premium", 5.0, 25.0),
+  openRouterPreset("anthropic/claude-sonnet-5", "Claude Sonnet 5", "settings.modelBadge.premium", 2.0, 10.0),
   openRouterPreset("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "settings.modelBadge.fastCheap", 0.3, 2.5),
   openRouterPreset("qwen/qwen3.8-27b", "Qwen3.8 27B", "settings.modelBadge.fastCheap", 0.06, 1.96),
 ];

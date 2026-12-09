@@ -258,7 +258,20 @@
       "placeholderOpenrouterStt": "e.g. openai/whisper-large-v3",
       "placeholderDeepgram": "e.g. nova-3",
       "modelIdEmpty": "The model ID cannot be empty.",
-      "groqKeyScope": "The Groq key is needed only when speech-to-text or text cleanup uses Groq."
+      "groqKeyScope": "The Groq key is needed only when speech-to-text or text cleanup uses Groq.",
+      "thinkingLabel": "Thinking",
+      "thinkingUpdated": "Thinking setting updated",
+      "thinking": {
+        "off": "Off (fastest)",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High"
+      },
+      "thinkingHint": {
+        "adjustable": "Off is fastest. When on, the model thinks before it cleans up the text: the result can be better, but it takes a few seconds more and uses more tokens.",
+        "fixedOn": "This model always thinks: Off uses the lowest level.",
+        "fixedOff": "Thinking is always off for this model (its reasoning text would mix into the result)."
+      }
     }
   },
   "dashboard": {

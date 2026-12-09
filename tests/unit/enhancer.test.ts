@@ -767,3 +767,41 @@ describe("階段 1：每次 HTTP（含整理重試）即時取鑰", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });
+
+describe("fork：OpenRouter 強制思考的模型", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    mockFetch.mockReset();
+  });
+
+  it("拒絕關閉思考（400）時用 minimal 重送一次", async () => {
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        statusText: "Bad Request",
+        text: vi.fn().mockResolvedValue('{"error":{"message":"Reasoning is mandatory for this model"}}'),
+      })
+      .mockResolvedValueOnce(createSuccessResponse("整理後文字"));
+    const { enhanceText } = await import("../../src/lib/enhancer");
+    const result = await enhanceText("原文", TEST_API_KEY, { modelId: "openrouter:google/gemini-3.5-flash-lite" });
+    expect(result.text).toBe("整理後文字");
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body).reasoning).toEqual({ effort: "none" });
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body).reasoning).toEqual({ effort: "minimal", exclude: true });
+  });
+
+  it("其他 400 不重送", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      statusText: "Bad Request",
+      text: vi.fn().mockResolvedValue('{"error":{"message":"invalid model"}}'),
+    });
+    const { enhanceText } = await import("../../src/lib/enhancer");
+    await expect(
+      enhanceText("原文", TEST_API_KEY, { modelId: "openrouter:google/gemini-3.5-flash-lite" }),
+    ).rejects.toThrow(/400/);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});

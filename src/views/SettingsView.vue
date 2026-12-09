@@ -634,6 +634,16 @@ async function handleWhisperModelChange(newId: WhisperModelId) {
   }
 }
 
+async function handleThinkingLevelChange(level: unknown) {
+  if (!settingsStore.thinkingLevelList.includes(level as (typeof settingsStore.thinkingLevelList)[number])) return;
+  try {
+    await settingsStore.saveLlmThinkingLevel(level as (typeof settingsStore.thinkingLevelList)[number]);
+    llmModelFeedback.show("success", t("settings.fork.thinkingUpdated"));
+  } catch (err) {
+    llmModelFeedback.show("error", extractErrorMessage(err));
+  }
+}
+
 async function handleLlmModelChange(newId: LlmModelId) {
   try {
     await settingsStore.saveLlmModel(newId);
@@ -1741,6 +1751,31 @@ onBeforeUnmount(() => {
             :placeholder="$t('settings.fork.placeholderOpenrouterLlm')"
             @use="(id: string) => handleLlmModelChange(id as LlmModelId)"
           />
+          <!-- Fork：思考強度（Claude 與 OpenRouter） -->
+          <div v-if="settingsStore.llmThinkingSupport !== 'unavailable'" class="space-y-2">
+            <Label for="llm-thinking">{{ $t("settings.fork.thinkingLabel") }}</Label>
+            <Select
+              :model-value="settingsStore.llmThinkingLevel"
+              :disabled="settingsStore.llmThinkingSupport === 'fixedOff'"
+              @update:model-value="handleThinkingLevelChange($event)"
+            >
+              <SelectTrigger id="llm-thinking" class="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem
+                  v-for="level in settingsStore.thinkingLevelList"
+                  :key="level"
+                  :value="level"
+                >
+                  {{ $t(`settings.fork.thinking.${level}`) }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <p class="text-xs text-muted-foreground">
+              {{ $t(`settings.fork.thinkingHint.${settingsStore.llmThinkingSupport}`) }}
+            </p>
+          </div>
         </template>
 
         <transition name="feedback-fade">

@@ -40,9 +40,13 @@ describe("modelRegistry — 免費專案可用性標示（gh-71）", () => {
     "claude-haiku-4-5-20251001": "none",
     "claude-sonnet-5-5": "none",
     "claude-opus-5-5": "none",
+    "claude-opus-5": "none",
+    "claude-sonnet-5": "none",
     "openrouter:anthropic/claude-haiku-5.5": "none",
     "openrouter:anthropic/claude-sonnet-5.5": "none",
     "openrouter:anthropic/claude-opus-5.5": "none",
+    "openrouter:anthropic/claude-opus-5": "none",
+    "openrouter:anthropic/claude-sonnet-5": "none",
     "openrouter:google/gemini-3.5-flash-lite": "none",
     "openrouter:qwen/qwen3.8-27b": "none",
   };

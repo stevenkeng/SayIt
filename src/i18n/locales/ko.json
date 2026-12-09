@@ -258,7 +258,20 @@
       "placeholderOpenrouterStt": "예: openai/whisper-large-v3",
       "placeholderDeepgram": "예: nova-3",
       "modelIdEmpty": "모델 ID를 입력하세요.",
-      "groqKeyScope": "Groq 키는 음성 텍스트 변환이나 텍스트 정리에 Groq를 사용할 때만 필요합니다."
+      "groqKeyScope": "Groq 키는 음성 텍스트 변환이나 텍스트 정리에 Groq를 사용할 때만 필요합니다.",
+      "thinkingLabel": "사고",
+      "thinkingUpdated": "사고 설정이 업데이트되었습니다",
+      "thinking": {
+        "off": "끄기 (가장 빠름)",
+        "low": "낮음",
+        "medium": "중간",
+        "high": "높음"
+      },
+      "thinkingHint": {
+        "adjustable": "끄기가 가장 빠릅니다. 켜면 모델이 먼저 생각한 뒤 정리하므로 결과가 더 좋을 수 있지만 몇 초 느려지고 토큰을 더 씁니다.",
+        "fixedOn": "이 모델은 항상 사고합니다. '끄기'를 선택하면 가장 낮은 수준을 사용합니다.",
+        "fixedOff": "이 모델은 사고가 항상 꺼져 있습니다 (켜면 추론 텍스트가 결과에 섞입니다)."
+      }
     }
   },
   "dashboard": {

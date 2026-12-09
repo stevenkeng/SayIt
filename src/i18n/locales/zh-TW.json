@@ -258,7 +258,20 @@
       "placeholderOpenrouterStt": "例如 openai/whisper-large-v3",
       "placeholderDeepgram": "例如 nova-3",
       "modelIdEmpty": "模型 ID 不能是空的。",
-      "groqKeyScope": "目前的語音轉文字或文字整理服務是 Groq 時才需要 Groq 金鑰。"
+      "groqKeyScope": "目前的語音轉文字或文字整理服務是 Groq 時才需要 Groq 金鑰。",
+      "thinkingLabel": "思考",
+      "thinkingUpdated": "思考設定已更新",
+      "thinking": {
+        "off": "關閉（最快）",
+        "low": "低",
+        "medium": "中",
+        "high": "高"
+      },
+      "thinkingHint": {
+        "adjustable": "關閉最快。開啟後模型先思考再整理，結果可能較好，但會慢幾秒、多用一些 token。",
+        "fixedOn": "這個模型一定會思考：選「關閉」時用最低強度。",
+        "fixedOff": "這個模型一律不思考（開啟時推理文字會混進結果）。"
+      }
     }
   },
   "dashboard": {

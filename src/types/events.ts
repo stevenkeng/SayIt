@@ -29,6 +29,7 @@ export type SettingsKey =
   | "muteOnRecording"
   | "smartDictionaryEnabled"
   | "screenContextEnabled"
+  | "llmThinkingLevel"
   | "locale"
   | "transcriptionLocale"
   | "soundEffectsEnabled"

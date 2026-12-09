@@ -843,6 +843,7 @@ export const useHistoryStore = defineStore("history", () => {
         llmApiKey,
         {
           systemPrompt: settingsStore.getAiPrompt(),
+          thinking: settingsStore.llmThinkingLevel,
           vocabularyTermList: termList.length > 0 ? termList : undefined,
           modelId,
           transcriptLocale: getEffectiveTranscriptLocale(settingsStore),

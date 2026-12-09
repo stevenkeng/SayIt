@@ -1508,6 +1508,7 @@ export const useVoiceFlowStore = defineStore("voice-flow", () => {
           if (isAborted.value || stopEpoch !== recordingEpoch) return;
           const enhanceOptions = {
             systemPrompt: settingsStore.getAiPrompt(),
+            thinking: settingsStore.llmThinkingLevel,
             vocabularyTermList:
               enhancementTermList.length > 0 ? enhancementTermList : undefined,
             modelId,
@@ -1740,6 +1741,7 @@ export const useVoiceFlowStore = defineStore("voice-flow", () => {
 
       const editResult = await enhanceText(params.selectedText, llmApiKey, {
         systemPrompt,
+        thinking: settingsStore.llmThinkingLevel,
         modelId,
         signal: abortController?.signal,
         maxTokens: EDIT_MODE_MAX_TOKENS,
@@ -1921,6 +1923,7 @@ export const useVoiceFlowStore = defineStore("voice-flow", () => {
             await vocabularyStore.getAiTermList(result.rawText);
           let enhanceResult = await enhanceText(result.rawText, llmApiKey, {
             systemPrompt: settingsStore.getAiPrompt(),
+            thinking: settingsStore.llmThinkingLevel,
             vocabularyTermList:
               enhancementTermList.length > 0 ? enhancementTermList : undefined,
             modelId,

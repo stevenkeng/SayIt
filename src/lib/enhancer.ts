@@ -8,6 +8,8 @@ import {
   getProviderTimeout,
   getDefaultMaxTokens,
   type LlmChatRequest,
+  type RequestThinkingLevel,
+  type ThinkingLevel,
 } from "./llmProvider";
 import { getMinimalPromptForLocale, type PromptLocale } from "../i18n/prompts";
 import { buildEnhanceMessages, stripTranscriptTags } from "./enhanceMessages";
@@ -57,6 +59,13 @@ export interface EnhanceOptions {
   screenContext?: string;
   /** 取得金鑰後、組請求前再問一次能不能帶畫面文字（等金鑰期間使用者可能關掉開關） */
   canSendScreenContext?: () => boolean;
+  /** Fork：設定頁的思考強度（Claude 與 OpenRouter）；沒給＝關閉 */
+  thinking?: ThinkingLevel;
+}
+
+/** OpenRouter 強制思考的模型拒絕 effort "none" 時，回應會提到 reasoning／effort／thinking */
+function isReasoningRejection(status: number, body: string): boolean {
+  return status === 400 && /reason|effort|think/i.test(body);
 }
 
 async function withTimeout<T>(
@@ -134,25 +143,37 @@ export async function enhanceText(
     maxTokens: options?.maxTokens ?? getDefaultMaxTokens(providerId),
   };
 
-  const { url, init } = buildFetchParams(providerId, request, apiKey);
-
-  const response = await withTimeout(
-    fetch(url, {
-      ...init,
-      signal: options?.signal,
-    }),
-    getProviderTimeout(providerId, modelId),
-    options?.signal,
-  );
-
-  if (!response.ok) {
-    let errorBody = "";
+  const send = (thinking: RequestThinkingLevel) => {
+    const { url, init } = buildFetchParams(providerId, { ...request, thinking }, apiKey);
+    return withTimeout(
+      fetch(url, {
+        ...init,
+        signal: options?.signal,
+      }),
+      getProviderTimeout(providerId, modelId, thinking),
+      options?.signal,
+    );
+  };
+  const readErrorBody = async (failed: Response) => {
     try {
-      errorBody = await response.text();
+      return await failed.text();
     } catch {
-      // ignore
+      return "";
     }
-    throw new EnhancerApiError(response.status, response.statusText, errorBody);
+  };
+
+  const thinking = options?.thinking ?? "off";
+  let response = await send(thinking);
+  if (!response.ok) {
+    let errorBody = await readErrorBody(response);
+    if (providerId === "openrouter" && thinking === "off" && isReasoningRejection(response.status, errorBody)) {
+      // 這個模型一定要思考：改用最低強度重送一次
+      response = await send("minimal");
+      errorBody = response.ok ? "" : await readErrorBody(response);
+    }
+    if (!response.ok) {
+      throw new EnhancerApiError(response.status, response.statusText, errorBody);
+    }
   }
 
   const json = await response.json();

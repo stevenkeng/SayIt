@@ -40,6 +40,12 @@ import { openLogFolder, setFileLoggingEnabled } from "../lib/logger";
 import { getDefaultSystemPrompt } from "../lib/enhancer";
 import { LLM_PROVIDER_LIST } from "../lib/llmProvider";
 import {
+  THINKING_LEVEL_LIST,
+  getClaudeThinkingRule,
+  isThinkingLevel,
+  type ThinkingLevel,
+} from "../lib/thinking";
+import {
   type PromptLocale,
   getAutoLanguagePrompt,
   getMinimalPromptForLocale,
@@ -66,6 +72,7 @@ import {
   getEffectiveWhisperModelId,
   getDefaultModelIdForProvider,
   getDefaultWhisperModelIdForProvider,
+  getApiModelName,
   getDeepgramLanguageCode,
   getSttProviderForModel,
   findLlmModelConfig,
@@ -243,6 +250,21 @@ export const useSettingsStore = defineStore("settings", () => {
     DEFAULT_SMART_DICTIONARY_ENABLED,
   );
   const isScreenContextEnabled = ref<boolean>(DEFAULT_SCREEN_CONTEXT_ENABLED);
+  // Fork：AI 整理的思考強度（Claude 與 OpenRouter）；預設關閉＝最快
+  const llmThinkingLevel = ref<ThinkingLevel>("off");
+  /**
+   * 目前的整理模型能不能調思考：unavailable＝這個服務不看這個設定（Groq／OpenAI／Gemini）；
+   * fixedOn＝一定會思考（Opus 5.5；OpenRouter 上的 Sonnet 5.5）；fixedOff＝一律關閉（Haiku 5.x）
+   */
+  const llmThinkingSupport = computed<"adjustable" | "fixedOn" | "fixedOff" | "unavailable">(() => {
+    const provider = selectedLlmProviderId.value;
+    if (provider !== "anthropic" && provider !== "openrouter") return "unavailable";
+    const rule = getClaudeThinkingRule(getApiModelName(selectedLlmModelId.value));
+    if (rule === "alwaysOn") return "fixedOn";
+    if (rule === "alwaysOff") return "fixedOff";
+    if (rule === "betweenTools" && provider === "openrouter") return "fixedOn";
+    return "adjustable";
+  });
   const customTriggerKeyDomCode = ref<string>("");
   const selectedLocale = ref<SupportedLocale>(FALLBACK_LOCALE);
   const selectedTranscriptionLocale = ref<TranscriptionLocale>(FALLBACK_LOCALE);
@@ -483,6 +505,8 @@ export const useSettingsStore = defineStore("settings", () => {
       isScreenContextEnabled.value =
         (await store.get<boolean>("screenContextEnabled")) ??
         DEFAULT_SCREEN_CONTEXT_ENABLED;
+      const savedThinkingLevel = await store.get<unknown>("llmThinkingLevel");
+      llmThinkingLevel.value = isThinkingLevel(savedThinkingLevel) ? savedThinkingLevel : "off";
 
       const savedRecordingAutoCleanup = await store.get<boolean>(
         "recordingAutoCleanupEnabled",
@@ -1480,6 +1504,23 @@ export const useSettingsStore = defineStore("settings", () => {
     }
   }
 
+  async function saveLlmThinkingLevel(level: ThinkingLevel) {
+    try {
+      const store = await load(STORE_NAME);
+      await store.set("llmThinkingLevel", level);
+      await store.save();
+      llmThinkingLevel.value = level;
+      const payload: SettingsUpdatedPayload = {
+        key: "llmThinkingLevel",
+        value: level,
+      };
+      await emitEvent(SETTINGS_UPDATED, payload);
+    } catch (err) {
+      captureError(err, { source: "settings", step: "save-llm-thinking-level" });
+      throw err;
+    }
+  }
+
   async function saveSmartDictionaryEnabled(enabled: boolean) {
     try {
       const store = await load(STORE_NAME);
@@ -1736,6 +1777,8 @@ export const useSettingsStore = defineStore("settings", () => {
       isScreenContextEnabled.value =
         (await store.get<boolean>("screenContextEnabled")) ??
         DEFAULT_SCREEN_CONTEXT_ENABLED;
+      const savedThinkingLevel = await store.get<unknown>("llmThinkingLevel");
+      llmThinkingLevel.value = isThinkingLevel(savedThinkingLevel) ? savedThinkingLevel : "off";
 
       const savedRecCleanup = await store.get<boolean>(
         "recordingAutoCleanupEnabled",
@@ -1883,6 +1926,10 @@ export const useSettingsStore = defineStore("settings", () => {
     isSmartDictionaryEnabled,
     saveSmartDictionaryEnabled,
     isScreenContextEnabled,
+    llmThinkingLevel,
+    llmThinkingSupport,
+    thinkingLevelList: THINKING_LEVEL_LIST,
+    saveLlmThinkingLevel,
     saveScreenContextEnabled,
     isRecordingAutoCleanupEnabled,
     recordingAutoCleanupDays,

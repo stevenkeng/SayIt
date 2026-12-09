@@ -258,7 +258,20 @@
       "placeholderOpenrouterStt": "例：openai/whisper-large-v3",
       "placeholderDeepgram": "例：nova-3",
       "modelIdEmpty": "モデル ID を入力してください。",
-      "groqKeyScope": "Groq キーは、文字起こしまたはテキスト整形に Groq を使う場合だけ必要です。"
+      "groqKeyScope": "Groq キーは、文字起こしまたはテキスト整形に Groq を使う場合だけ必要です。",
+      "thinkingLabel": "思考",
+      "thinkingUpdated": "思考の設定を更新しました",
+      "thinking": {
+        "off": "オフ（最速）",
+        "low": "低",
+        "medium": "中",
+        "high": "高"
+      },
+      "thinkingHint": {
+        "adjustable": "オフが最速です。オンにするとモデルが考えてから整えるため、結果が良くなることがありますが、数秒遅くなりトークンも増えます。",
+        "fixedOn": "このモデルは必ず思考します。「オフ」では最低レベルを使います。",
+        "fixedOff": "このモデルの思考は常にオフです（オンにすると推論テキストが結果に混ざります）。"
+      }
     }
   },
   "dashboard": {
