@@ -93,11 +93,13 @@ describe("fork：模型清單", () => {
 
 describe("fork：Deepgram 語言代碼", () => {
   it("自動偵測回 null，繁簡分開，粵語用 zh-HK", () => {
-    expect(getDeepgramLanguageCode("auto")).toBeNull();
-    expect(getDeepgramLanguageCode("zh-TW")).toBe("zh-TW");
-    expect(getDeepgramLanguageCode("zh-CN")).toBe("zh-CN");
-    expect(getDeepgramLanguageCode("yue")).toBe("zh-HK");
-    expect(getDeepgramLanguageCode("en")).toBe("en");
+    // 自動偵測不交給 Deepgram（會把國語判成日文、回傳空白），改用介面語言
+    expect(getDeepgramLanguageCode("auto", "zh-TW")).toBe("zh-TW");
+    expect(getDeepgramLanguageCode("auto", "en")).toBe("en");
+    expect(getDeepgramLanguageCode("zh-TW", "en")).toBe("zh-TW");
+    expect(getDeepgramLanguageCode("zh-CN", "zh-TW")).toBe("zh-CN");
+    expect(getDeepgramLanguageCode("yue", "zh-TW")).toBe("zh-HK");
+    expect(getDeepgramLanguageCode("en", "zh-TW")).toBe("en");
   });
 });
 

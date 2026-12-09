@@ -1,4 +1,4 @@
-import type { TranscriptionLocale } from "../i18n/languageConfig";
+import type { SupportedLocale, TranscriptionLocale } from "../i18n/languageConfig";
 
 // ── LLM Provider ──────────────────────────────────────────
 
@@ -35,13 +35,17 @@ export function getApiModelName(id: string): string {
 }
 
 /**
- * Deepgram 的語言代碼（BCP-47）。繁中／簡中要分開送；自動偵測回 null（改送 detect_language）。
- * 廣東話用 zh-HK（Deepgram 的粵語代碼）。
+ * Deepgram 的語言代碼（BCP-47）。繁中／簡中要分開送；廣東話用 zh-HK（Deepgram 的粵語代碼）。
+ * 「自動偵測」改用介面語言，不送 detect_language：Deepgram 的偵測把國語判成日文（ja），
+ * 回傳空白（2026-12-09 實測）。zh-TW 模型對中英夾雜處理得好。
  */
-export function getDeepgramLanguageCode(locale: TranscriptionLocale): string | null {
+export function getDeepgramLanguageCode(
+  locale: TranscriptionLocale,
+  interfaceLocale: SupportedLocale,
+): string {
   switch (locale) {
     case "auto":
-      return null;
+      return interfaceLocale;
     case "yue":
       return "zh-HK";
     default:

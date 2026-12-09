@@ -1349,7 +1349,7 @@ export const useSettingsStore = defineStore("settings", () => {
 
   function getWhisperLanguageCode(): string | null {
     if (selectedSttProviderId.value === "deepgram") {
-      return getDeepgramLanguageCode(selectedTranscriptionLocale.value);
+      return getDeepgramLanguageCode(selectedTranscriptionLocale.value, selectedLocale.value);
     }
     return getWhisperCodeForTranscriptionLocale(
       selectedTranscriptionLocale.value,
