@@ -29,6 +29,31 @@ has quit. API keys are not copied: enter them again in Settings.
 
 Updates signed with the same certificate keep these permissions.
 
+## Compare speech-to-text and cleanup models
+
+`scripts/stt-ab/run.mjs` sends the same recordings to several models and writes a blind report:
+a HTML file that hides the model names until you press the reveal button. The cleanup requests
+come from the app's own code (`enhanceMessages.ts`, `llmProvider.ts`). The STT requests copy the
+Rust code in `fork_stt.rs` and `transcription.rs`. The models to compare are in
+`scripts/stt-ab/models.json`. Run it on the Mac, in Terminal:
+
+```sh
+cd ~/Documents/SayIt
+node scripts/stt-ab/run.mjs clips --latest 25        # copy the 25 newest recordings to ~/sayit-ab/clips
+# optional: put <clip>.txt next to each .wav, with the text you meant to type
+node scripts/stt-ab/run.mjs stt                       # shows how many paid calls it will send
+node scripts/stt-ab/run.mjs stt --yes                 # sends them; writes ~/sayit-ab/stt-report.html
+node scripts/stt-ab/run.mjs cleanup --from "<STT model from the report>" --yes
+```
+
+- Keys come from `SAYIT_KEY_<SERVICE>` environment variables, or from the app's keychain items.
+  macOS asks once for each service. Type the login password and press "Allow".
+- A call that succeeded is not sent again. A failed call is sent again on the next run.
+- `--vocab <file>` (one term per line) and `--prompt <file>` test the dictionary and a custom
+  cleanup prompt. A model entry can add `"language": "zh"` or `"thinking": "low"`.
+- The results contain your voice and text. They stay in `~/sayit-ab`, outside the repository.
+  The script refuses an output folder inside the repository.
+
 ## Sync with upstream
 
 ```sh
