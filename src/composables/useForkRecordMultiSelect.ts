@@ -25,10 +25,17 @@ export function useForkRecordMultiSelect(orderedIdList: Ref<string[]>) {
     const present = new Set(orderedIdList.value);
     return selectedIdList.value.filter((id) => present.has(id));
   });
+  const effectiveIdSet = computed(() => new Set(effectiveIdList.value));
   const isMulti = computed(() => effectiveIdList.value.length >= 2);
 
   function isSelected(id: string): boolean {
-    return isMulti.value && effectiveIdList.value.includes(id);
+    return isMulti.value && effectiveIdSet.value.has(id);
+  }
+
+  /** 錨點那列被刪掉或篩掉時，從目前那列重新開始 */
+  function validAnchor(fallbackId: string): string {
+    if (anchorId === null || !orderedIdList.value.includes(anchorId)) anchorId = fallbackId;
+    return anchorId;
   }
 
   function clear() {
@@ -49,12 +56,11 @@ export function useForkRecordMultiSelect(orderedIdList: Ref<string[]>) {
   function handleClick(id: string, event: ModifierState, currentId: string | null): boolean {
     const isToggle = event.metaKey || event.ctrlKey;
     if (event.shiftKey) {
-      anchorId ??= currentId ?? id;
-      selectedIdList.value = rangeBetween(anchorId, id);
+      selectedIdList.value = rangeBetween(validAnchor(currentId ?? id), id);
       return true;
     }
     if (isToggle) {
-      const base = selectedIdList.value.length > 0 ? [...selectedIdList.value] : currentId ? [currentId] : [];
+      const base = isMulti.value ? [...effectiveIdList.value] : currentId ? [currentId] : [];
       const index = base.indexOf(id);
       if (index >= 0) base.splice(index, 1);
       else base.push(id);
@@ -85,8 +91,7 @@ export function useForkRecordMultiSelect(orderedIdList: Ref<string[]>) {
       const delta = event.key === "ArrowDown" ? 1 : -1;
       const next = Math.max(0, Math.min(list.length - 1, (from < 0 ? 0 : from) + delta));
       const focusId = list[next];
-      anchorId ??= currentId ?? focusId;
-      selectedIdList.value = rangeBetween(anchorId, focusId);
+      selectedIdList.value = rangeBetween(validAnchor(currentId ?? focusId), focusId);
       return { handled: true, focusId };
     }
     return { handled: false };
@@ -96,6 +101,7 @@ export function useForkRecordMultiSelect(orderedIdList: Ref<string[]>) {
     selectedIdList: effectiveIdList,
     isMulti,
     isSelected,
+    selectedIdSet: effectiveIdSet,
     handleClick,
     handleKeydown,
     clear,

@@ -168,7 +168,7 @@ async function confirmApplyAll() {
 
       <div class="grid gap-2 md:grid-cols-2">
         <div
-          v-for="card in store.cardListFor(clip.id)"
+          v-for="card in store.cardListByClip[clip.id]"
           :key="card.modelIdList.join('|')"
           class="flex flex-col gap-1.5 rounded-md border p-2.5"
           :class="store.isRejected(clip.id, card) ? 'border-destructive/40 bg-destructive/5' : 'border-border'"

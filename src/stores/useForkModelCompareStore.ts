@@ -1,5 +1,5 @@
 // Fork：歷史紀錄「比較模型」。用選取的紀錄跑多個語音模型或潤稿模型，結果只放記憶體，不改紀錄；
-// 使用者按「使用這個」才寫回（useHistoryStore.applyComparedRawText／applyComparedCleanupText）。
+// 使用者按「使用這個」才寫回（useHistoryStore.applyComparedText）。
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -13,11 +13,13 @@ import {
   getSttProviderForModel,
   isDeepgramModelId,
   isOpenRouterModelId,
+  getApiModelName,
   type ApiKeyProviderId,
   type LlmModelId,
   type WhisperModelId,
 } from "../lib/modelRegistry";
 import { getProviderIdForModel } from "../lib/llmProvider";
+import { getClaudeThinkingRule } from "../lib/thinking";
 import { enhanceWithAnomalyGuard } from "../lib/enhancer";
 import { applyTranscriptTextTransforms } from "../lib/transcriptTextTransforms";
 import { detectHallucination } from "../lib/hallucinationDetector";
@@ -60,6 +62,8 @@ const SAVED_CUSTOM_MODELS_KEY: Record<CompareKind, string> = {
 
 export interface CompareClip {
   id: string;
+  /** 套用時用：紀錄清單重新載入後，這筆可能已不在 historyStore 載入的頁面裡 */
+  record: TranscriptionRecord;
   timestamp: number;
   durationMs: number;
   audioFilePath: string | null;
@@ -126,6 +130,13 @@ function readSavedList(key: string): string[] {
   }
 }
 
+/** 一次執行；stop() 只停自己這次，舊的請求晚回來也寫不進新的結果 */
+interface CompareRun {
+  stopped: boolean;
+  whisperTermList: Promise<string[]> | null;
+  aiTermListByClip: Map<string, Promise<string[]>>;
+}
+
 interface CellResult {
   text: string;
   durationMs: number;
@@ -154,8 +165,7 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
     stt: readSavedList(SAVED_CUSTOM_MODELS_KEY.stt),
     cleanup: readSavedList(SAVED_CUSTOM_MODELS_KEY.cleanup),
   });
-  let isStopRequested = false;
-  let whisperTermListPromise: Promise<string[]> | null = null;
+  let activeRun: CompareRun | null = null;
 
   // ── 選模型 ──
 
@@ -201,7 +211,8 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
   function initialModelSelection(forKind: CompareKind): string[] {
     const usable = new Set(modelOptionsFor(forKind).filter((option) => option.hasKey).map((option) => option.id));
     const restored = readSavedList(SAVED_MODELS_KEY[forKind]).filter((id) => usable.has(id));
-    return restored.length > 0 ? restored : [currentModelId(forKind)];
+    if (restored.length > 0) return restored;
+    return usable.has(currentModelId(forKind)) ? [currentModelId(forKind)] : [];
   }
 
   /** 加入清單外的模型 ID；語音可用 openrouter: 或 deepgram:，潤稿只能用 openrouter:。格式不對回傳 false */
@@ -240,6 +251,7 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
       } else {
         usable.push({
           id: record.id,
+          record,
           timestamp: record.timestamp,
           durationMs: record.recordingDurationMs,
           audioFilePath: record.audioFilePath,
@@ -253,11 +265,20 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
     return { clipList: usable, skip };
   }
 
-  /** 潤稿的 token 用字數估計（中文約一字一 token）：輸入＝提示詞＋原文，輸出＝原文長度 */
+  /** 會思考的整理模型：思考 token 也照輸出計費，字數估不出來 */
+  function willThink(modelId: string): boolean {
+    const provider = getProviderIdForModel(modelId);
+    if (provider !== "anthropic" && provider !== "openrouter") return false;
+    const rule = getClaudeThinkingRule(getApiModelName(modelId));
+    if (rule === "alwaysOn" || (rule === "betweenTools" && provider === "openrouter")) return true;
+    return rule !== "alwaysOff" && settingsStore.llmThinkingLevel !== "off";
+  }
+
+  /** 潤稿的 token 用字數估計（中文約一字一 token）：輸入＝提示詞＋原文，輸出＝原文長度；會思考的模型算價格未知 */
   function estimate(forKind: CompareKind, clips: CompareClip[], models: string[]): CompareEstimate {
     return estimateCompare(clips.length, models, (modelId) => {
       const price = priceFor(forKind, modelId);
-      if (!price) return null;
+      if (!price || (forKind === "cleanup" && willThink(modelId))) return null;
       if ("perHour" in price) {
         const hours = clips.reduce((sum, clip) => sum + Math.max(0, clip.durationMs), 0) / 3_600_000;
         return price.perHour * hours;
@@ -280,11 +301,11 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
     return cells.value[cellKey(clipId, modelId)] ?? { status: "queued" };
   }
 
-  async function transcribe(clip: CompareClip, modelId: string): Promise<CellResult> {
+  async function transcribe(run: CompareRun, clip: CompareClip, modelId: string): Promise<CellResult> {
     const apiKey = await settingsStore.readApiKeyForRequest(getSttProviderForModel(modelId));
     if (!apiKey) throw new Error("API_KEY_MISSING");
-    whisperTermListPromise ??= vocabularyStore.getWhisperTermList(settingsStore.isSmartDictionaryEnabled);
-    const termList = await whisperTermListPromise;
+    run.whisperTermList ??= vocabularyStore.getWhisperTermList(settingsStore.isSmartDictionaryEnabled);
+    const termList = await run.whisperTermList;
     const result = await invoke<TranscriptionResult>("retranscribe_from_file", {
       filePath: clip.audioFilePath,
       apiKey,
@@ -310,8 +331,11 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
   }
 
   /** 和歷史紀錄「重新整理」相同的提示詞、詞彙與守衛，只是換模型 */
-  async function cleanUp(clip: CompareClip, modelId: string): Promise<CellResult> {
-    const termList = await vocabularyStore.getAiTermList(clip.savedRawText);
+  async function cleanUp(run: CompareRun, clip: CompareClip, modelId: string): Promise<CellResult> {
+    if (!run.aiTermListByClip.has(clip.id)) {
+      run.aiTermListByClip.set(clip.id, vocabularyStore.getAiTermList(clip.savedRawText));
+    }
+    const termList = await run.aiTermListByClip.get(clip.id)!;
     const startTime = performance.now();
     const result = await enhanceWithAnomalyGuard(
       clip.savedRawText,
@@ -327,47 +351,54 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
       },
     );
     historyStore.recordChatUsage(clip.id, result.usage, modelId);
-    if (result.wasEmptyResponse) {
-      return { text: "", durationMs: Math.round(performance.now() - startTime), warning: "empty" };
-    }
-    return {
-      text: result.text.trim(),
-      durationMs: Math.round(performance.now() - startTime),
-      warning: result.wasAnomalous || result.wasDrift ? "changedMeaning" : undefined,
-    };
+    const durationMs = Math.round(performance.now() - startTime);
+    // 空回應與長度爆炸時，text 是退回的原文，不是這個模型的結果
+    if (result.wasEmptyResponse) return { text: "", durationMs, warning: "empty" };
+    if (result.wasAnomalous) return { text: "", durationMs, warning: "changedMeaning" };
+    return { text: result.text.trim(), durationMs, warning: result.wasDrift ? "changedMeaning" : undefined };
   }
 
-  async function runCell(clip: CompareClip, modelId: string): Promise<void> {
+  function cleanupErrorMessage(err: unknown): string {
+    // enhancer 沒有金鑰時丟這段文字（同 useHistoryStore 的重新整理）
+    if (extractErrorMessage(err) === "API Key not configured") {
+      return getTranscriptionErrorMessage(new Error("API_KEY_MISSING"));
+    }
+    return getEnhancementErrorMessage(err);
+  }
+
+  async function runCell(run: CompareRun, clip: CompareClip, modelId: string): Promise<void> {
     const runKind = kind.value;
     setCell(clip.id, modelId, { status: "running" });
+    let cell: CompareCell;
     try {
-      const result = runKind === "stt" ? await transcribe(clip, modelId) : await cleanUp(clip, modelId);
-      setCell(clip.id, modelId, { status: "done", ...result });
+      const result = runKind === "stt" ? await transcribe(run, clip, modelId) : await cleanUp(run, clip, modelId);
+      cell = { status: "done", ...result };
     } catch (err) {
-      setCell(clip.id, modelId, {
+      cell = {
         status: "failed",
-        errorMessage: runKind === "stt" ? getTranscriptionErrorMessage(err) : getEnhancementErrorMessage(err),
+        errorMessage: runKind === "stt" ? getTranscriptionErrorMessage(err) : cleanupErrorMessage(err),
         errorDetail: extractErrorMessage(err).slice(0, 300),
-      });
+      };
     }
+    if (activeRun === run) setCell(clip.id, modelId, cell);
   }
 
   async function runQueue(jobList: { clip: CompareClip; modelId: string }[]) {
+    const run: CompareRun = { stopped: false, whisperTermList: null, aiTermListByClip: new Map() };
+    activeRun = run;
     isRunning.value = true;
-    isStopRequested = false;
     let next = 0;
     const worker = async () => {
-      while (next < jobList.length && !isStopRequested) {
+      while (next < jobList.length && !run.stopped) {
         const job = jobList[next];
         next += 1;
-        await runCell(job.clip, job.modelId);
+        await runCell(run, job.clip, job.modelId);
       }
     };
     try {
       await Promise.all(Array.from({ length: Math.min(COMPARE_CONCURRENCY, jobList.length) }, worker));
     } finally {
-      isRunning.value = false;
-      whisperTermListPromise = null;
+      if (activeRun === run) isRunning.value = false;
     }
   }
 
@@ -390,7 +421,7 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
   }
 
   function stop() {
-    isStopRequested = true;
+    if (activeRun) activeRun.stopped = true;
   }
 
   async function retryCell(clipId: string, modelId: string) {
@@ -407,9 +438,12 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
     return blindOrderByClip.value[clipId] ?? modelIdList.value;
   }
 
-  function cardListFor(clipId: string): CompareCard[] {
-    return buildCompareCards(orderFor(clipId), (modelId) => cellOf(clipId, modelId));
-  }
+  /** 每段的卡片；模板與總表都讀這份，一個結果回來只算一次 */
+  const cardListByClip = computed<Record<string, CompareCard[]>>(() =>
+    Object.fromEntries(
+      clipList.value.map((clip) => [clip.id, buildCompareCards(orderFor(clip.id), (modelId) => cellOf(clip.id, modelId))]),
+    ),
+  );
 
   /** 卡片標題：盲測時是 A、B（相同結果合併成「A · C」），揭曉後是模型名稱 */
   function cardLabel(clipId: string, card: CompareCard): string {
@@ -419,9 +453,10 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
     return card.modelIdList.map((id) => displayNameFor(kind.value, id)).join(" · ");
   }
 
+  /** 卡上任一個模型被標過就算：結果相同的模型晚到、併進同一張卡時，標記不會消失 */
   function isRejected(clipId: string, card: CompareCard): boolean {
     const rejectedList = rejectedByClip.value[clipId] ?? [];
-    return card.modelIdList.every((id) => rejectedList.includes(id));
+    return card.modelIdList.some((id) => rejectedList.includes(id));
   }
 
   /** 一段可以標很多張卡；再按一次取消 */
@@ -443,9 +478,15 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
     return { finished, total };
   });
 
-  /** 揭曉後的總表：「不好」加失敗最少的在上面 */
+  /** 揭曉後的總表：「不好」加失敗最少的在上面；沒有文字的結果算失敗 */
   const summaryList = computed(() => {
-    const rejectCount = countRejects(rejectedByClip.value, modelIdList.value);
+    const rejectedCardModels = Object.fromEntries(
+      clipList.value.map((clip) => [
+        clip.id,
+        (cardListByClip.value[clip.id] ?? []).filter((card) => isRejected(clip.id, card)).flatMap((card) => card.modelIdList),
+      ]),
+    );
+    const rejectCount = countRejects(rejectedCardModels, modelIdList.value);
     return modelIdList.value
       .map((modelId) => {
         const cellList = clipList.value.map((clip) => cellOf(clip.id, modelId));
@@ -454,7 +495,7 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
           modelId,
           displayName: displayNameFor(kind.value, modelId),
           rejects: rejectCount[modelId] ?? 0,
-          failedCount: cellList.filter((cell) => cell.status === "failed").length,
+          failedCount: cellList.filter((cell) => cell.status === "failed" || (cell.status === "done" && !cell.text)).length,
           averageSeconds: timeList.length > 0 ? timeList.reduce((a, b) => a + b, 0) / timeList.length / 1000 : null,
           isCurrent: modelId === currentModelId(kind.value),
         };
@@ -476,15 +517,19 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
   async function applyToClip(clipId: string, modelId: string): Promise<boolean> {
     const cell = cellOf(clipId, modelId);
     const clip = clipList.value.find((item) => item.id === clipId);
-    const record = historyStore.transcriptionList.find((item) => item.id === clipId);
-    if (!clip || !record || cell.status !== "done" || !cell.text) return false;
-    const result = kind.value === "stt"
-      ? await historyStore.applyComparedRawText(record, cell.text, cell.durationMs ?? 0)
-      : await historyStore.applyComparedCleanupText(record, cell.text, cell.durationMs ?? 0);
+    if (!clip || cell.status !== "done" || !cell.text) return false;
+    const record = historyStore.transcriptionList.find((item) => item.id === clipId) ?? clip.record;
+    const result = await historyStore.applyComparedText(
+      record,
+      kind.value === "stt" ? "transcribe" : "enhance",
+      cell.text,
+      cell.durationMs ?? 0,
+    );
     if (!result.ok || !result.record) {
       applyErrorByClip.value = { ...applyErrorByClip.value, [clipId]: result.errorKey ?? "history.retranscribeFailed" };
       return false;
     }
+    clip.record = result.record;
     const nextErrors = { ...applyErrorByClip.value };
     delete nextErrors[clipId];
     applyErrorByClip.value = nextErrors;
@@ -555,6 +600,8 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
 
   function reset() {
     stop();
+    activeRun = null;
+    isRunning.value = false;
     clearResults();
   }
 
@@ -582,7 +629,7 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
     stop,
     retryCell,
     cellOf,
-    cardListFor,
+    cardListByClip,
     cardLabel,
     isRejected,
     toggleRejected,

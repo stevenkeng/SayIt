@@ -9,6 +9,7 @@ import {
 } from "../../src/lib/forkModelCompare";
 import { useForkRecordMultiSelect } from "../../src/composables/useForkRecordMultiSelect";
 import type { TranscriptionRecord } from "../../src/types/transcription";
+import { getTranscriptionErrorMessage } from "../../src/lib/errorUtils";
 
 const invokeMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({
@@ -29,10 +30,11 @@ vi.mock("../../src/stores/useHistoryStore", () => ({
 vi.mock("../../src/stores/useVocabularyStore", () => ({
   useVocabularyStore: () => ({
     getWhisperTermList: vi.fn().mockResolvedValue(["阿明"]),
-    getAiTermList: vi.fn().mockResolvedValue(["阿明"]),
+    getAiTermList: getAiTermListMock,
   }),
 }));
 const enhanceMock = vi.fn();
+const getAiTermListMock = vi.fn();
 vi.mock("../../src/lib/enhancer", () => ({
   enhanceWithAnomalyGuard: (...args: unknown[]) => enhanceMock(...args),
 }));
@@ -113,6 +115,7 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", memoryStorage());
   invokeMock.mockReset();
   enhanceMock.mockReset();
+  getAiTermListMock.mockReset().mockResolvedValue(["阿明"]);
   settingsState = reactive({
     selectedWhisperModelId: WHISPER,
     selectedLlmModelId: QWEN_LLM,
@@ -140,13 +143,9 @@ beforeEach(() => {
     transcriptionList: [] as TranscriptionRecord[],
     recordWhisperUsage: vi.fn(),
     recordChatUsage: vi.fn(),
-    applyComparedCleanupText: vi.fn(async (record: TranscriptionRecord, processedText: string) => ({
+    applyComparedText: vi.fn(async (record: TranscriptionRecord, action: string, text: string) => ({
       ok: true,
-      record: { ...record, processedText, wasEnhanced: true },
-    })),
-    applyComparedRawText: vi.fn(async (record: TranscriptionRecord, rawText: string) => ({
-      ok: true,
-      record: { ...record, rawText },
+      record: action === "transcribe" ? { ...record, rawText: text } : { ...record, processedText: text, wasEnhanced: true },
     })),
     reEnhanceRecord: vi.fn().mockResolvedValue({ ok: true }),
     refreshDashboard: vi.fn().mockResolvedValue(undefined),
@@ -205,6 +204,24 @@ describe("useForkRecordMultiSelect", () => {
     expect(multi.selectedIdList.value).toEqual(["b", "c", "d"]);
     multi.handleClick("a", event({ shiftKey: true }), "d");
     expect(multi.selectedIdList.value).toEqual(["a", "b"]);
+  });
+
+  it("starts a new range from the current row when the anchor row left the list", () => {
+    const ids = ref(["a", "b", "c", "d"]);
+    const multi = useForkRecordMultiSelect(ids);
+    multi.handleClick("a", event(), null);
+    ids.value = ["b", "c", "d"];
+    multi.handleClick("d", event({ shiftKey: true }), "c");
+    expect(multi.selectedIdList.value).toEqual(["c", "d"]);
+  });
+
+  it("starts a Cmd-click from the current row when the old selection left the list", () => {
+    const ids = ref(["a", "b", "c", "d"]);
+    const multi = useForkRecordMultiSelect(ids);
+    multi.handleClick("b", event({ metaKey: true }), "a");
+    ids.value = ["c", "d"];
+    multi.handleClick("d", event({ metaKey: true }), "c");
+    expect(multi.selectedIdList.value).toEqual(["c", "d"]);
   });
 
   it("drops ids that left the list", () => {
@@ -276,7 +293,7 @@ describe("useForkModelCompareStore: speech models", () => {
     );
     expect(store.cellOf("rec-1", QWEN)).toMatchObject({ status: "done", text: "軟件開發", durationMs: 850 });
     expect(historyState.recordWhisperUsage).toHaveBeenCalledTimes(2);
-    expect(historyState.applyComparedRawText).not.toHaveBeenCalled();
+    expect(historyState.applyComparedText).not.toHaveBeenCalled();
     expect(store.progress).toEqual({ finished: 2, total: 2 });
   });
 
@@ -315,7 +332,7 @@ describe("useForkModelCompareStore: speech models", () => {
     const { clipList } = store.prepareClips("stt", [createRecord()]);
     await store.start("stt", clipList, [QWEN, NOVA, WHISPER]);
 
-    const cards = store.cardListFor("rec-1");
+    const cards = store.cardListByClip["rec-1"];
     // Qwen and Nova wrote the same text: one card with two letters
     expect(cards).toHaveLength(2);
     expect(cards.map((card) => store.cardLabel("rec-1", card)).join(" ")).toMatch(/^[ABC]( · [ABC])? [ABC]( · [ABC])?$/);
@@ -328,6 +345,81 @@ describe("useForkModelCompareStore: speech models", () => {
     expect(store.summaryList.map((row) => [row.modelId, row.rejects])).toEqual([[QWEN, 0], [NOVA, 0], [WHISPER, 1]]);
     store.toggleRejected("rec-1", whisperCard);
     expect(store.markedClipCount).toBe(0);
+  });
+
+  it("closes a run for good: late results of a reset run do not reach the next run", async () => {
+    const pending: Array<() => void> = [];
+    invokeMock.mockImplementation(
+      () => new Promise((resolve) => pending.push(() => resolve(transcriptionResult("舊的")))),
+    );
+    const store = useForkModelCompareStore();
+    const first = store.start(
+      "stt",
+      store.prepareClips("stt", Array.from({ length: 6 }, (_, i) => createRecord({ id: `r${i}`, timestamp: i }))).clipList,
+      [QWEN],
+    );
+    await vi.waitFor(() => expect(pending).toHaveLength(3));
+    store.reset();
+
+    enhanceMock.mockResolvedValue(cleanupResult("新的"));
+    await store.start("cleanup", store.prepareClips("cleanup", [createRecord({ id: "c1" })]).clipList, [HAIKU]);
+    pending.forEach((resolve) => resolve());
+    await first;
+
+    expect(invokeMock).toHaveBeenCalledTimes(3);
+    expect(enhanceMock).toHaveBeenCalledTimes(1);
+    expect(store.progress).toEqual({ finished: 1, total: 1 });
+    expect(store.isRunning).toBe(false);
+  });
+
+  it("counts a result without text as a failure in the summary", async () => {
+    invokeMock.mockImplementation(async (_command: string, args: { modelId: string }) =>
+      transcriptionResult(args.modelId === QWEN ? "" : "有字"),
+    );
+    const store = useForkModelCompareStore();
+    await store.start("stt", store.prepareClips("stt", [createRecord()]).clipList, [QWEN, WHISPER]);
+    store.reveal();
+    expect(store.summaryList.map((row) => [row.modelId, row.failedCount])).toEqual([[WHISPER, 0], [QWEN, 1]]);
+  });
+
+  it("keeps a bad mark when a later model returns the same text", async () => {
+    let releaseNova: () => void = () => {};
+    settingsState.deepgramApiKey = "dg";
+    invokeMock.mockImplementation((_command: string, args: { modelId: string }) =>
+      args.modelId === NOVA
+        ? new Promise((resolve) => (releaseNova = () => resolve(transcriptionResult("一樣"))))
+        : Promise.resolve(transcriptionResult("一樣")),
+    );
+    const store = useForkModelCompareStore();
+    const run = store.start("stt", store.prepareClips("stt", [createRecord()]).clipList, [QWEN, NOVA]);
+    await vi.waitFor(() => expect(store.cellOf("rec-1", QWEN).status).toBe("done"));
+    const qwenCard = store.cardListByClip["rec-1"].find((card) => card.modelIdList.includes(QWEN))!;
+    store.toggleRejected("rec-1", qwenCard);
+
+    releaseNova();
+    await run;
+    const merged = store.cardListByClip["rec-1"];
+    expect(merged).toHaveLength(1);
+    expect(store.isRejected("rec-1", merged[0])).toBe(true);
+    store.reveal();
+    expect(store.summaryList.map((row) => row.rejects)).toEqual([1, 1]);
+  });
+
+  it("does not preselect the current model when it has no key", () => {
+    settingsState.hasGroqApiKey = false;
+    const store = useForkModelCompareStore();
+    expect(store.initialModelSelection("stt")).toEqual([]);
+  });
+
+  it("applies a result to a record that is no longer in the loaded list", async () => {
+    historyState.transcriptionList = [];
+    invokeMock.mockResolvedValue(transcriptionResult("新的原文"));
+    const record = createRecord();
+    const store = useForkModelCompareStore();
+    await store.start("stt", store.prepareClips("stt", [record]).clipList, [QWEN]);
+    await store.apply("rec-1", QWEN);
+    expect(historyState.applyComparedText).toHaveBeenCalledWith(record, "transcribe", "新的原文", 850);
+    expect(store.appliedModelByClip).toEqual({ "rec-1": QWEN });
   });
 
   it("shows names at once when only one model runs", async () => {
@@ -347,7 +439,7 @@ describe("useForkModelCompareStore: speech models", () => {
     await store.start("stt", clipList, [QWEN]);
 
     await store.apply("rec-1", QWEN);
-    expect(historyState.applyComparedRawText).toHaveBeenCalledWith(record, "新的原文", 850);
+    expect(historyState.applyComparedText).toHaveBeenCalledWith(record, "transcribe", "新的原文", 850);
     expect(historyState.reEnhanceRecord).toHaveBeenCalledWith(expect.objectContaining({ rawText: "新的原文" }));
     expect(store.appliedModelByClip).toEqual({ "rec-1": QWEN });
   });
@@ -368,7 +460,7 @@ describe("useForkModelCompareStore: speech models", () => {
 
     expect(store.countApplicable(QWEN)).toBe(1);
     expect(await store.applyAll(QWEN)).toBe(1);
-    expect(historyState.applyComparedRawText).toHaveBeenCalledTimes(1);
+    expect(historyState.applyComparedText).toHaveBeenCalledTimes(1);
     expect(historyState.reEnhanceRecord).not.toHaveBeenCalled();
   });
 
@@ -438,7 +530,7 @@ describe("useForkModelCompareStore: cleanup models", () => {
     expect(store.cellOf("rec-1", HAIKU)).toMatchObject({ status: "done", text: "整理一" });
     expect(historyState.recordChatUsage).toHaveBeenCalledTimes(2);
     expect(invokeMock).not.toHaveBeenCalled();
-    expect(historyState.applyComparedCleanupText).not.toHaveBeenCalled();
+    expect(historyState.applyComparedText).not.toHaveBeenCalled();
   });
 
   it("warns when a result may change the meaning or is empty, and does not apply it to all", async () => {
@@ -452,6 +544,38 @@ describe("useForkModelCompareStore: cleanup models", () => {
     expect(store.countApplicable(HAIKU)).toBe(0);
   });
 
+  it("shows no text when the guard rejected the result, and counts it as a failure", async () => {
+    enhanceMock.mockResolvedValue({ ...cleanupResult("舊的原文"), wasAnomalous: true });
+    const store = useForkModelCompareStore();
+    await store.start("cleanup", store.prepareClips("cleanup", [createRecord()]).clipList, [HAIKU]);
+    expect(store.cellOf("rec-1", HAIKU)).toMatchObject({ text: "", warning: "changedMeaning" });
+    expect(store.summaryList[0].failedCount).toBe(1);
+  });
+
+  it("shows a missing key as a missing key", async () => {
+    enhanceMock.mockRejectedValue(new Error("API Key not configured"));
+    const store = useForkModelCompareStore();
+    await store.start("cleanup", store.prepareClips("cleanup", [createRecord()]).clipList, [HAIKU]);
+    expect(store.cellOf("rec-1", HAIKU).errorMessage).toBe(getTranscriptionErrorMessage(new Error("API_KEY_MISSING")));
+  });
+
+  it("reads the vocabulary once per record, not once per model", async () => {
+    enhanceMock.mockResolvedValue(cleanupResult("好"));
+    const store = useForkModelCompareStore();
+    await store.start("cleanup", store.prepareClips("cleanup", [createRecord()]).clipList, [HAIKU, QWEN_LLM]);
+    expect(getAiTermListMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives no price for a cleanup model that will think", () => {
+    const store = useForkModelCompareStore();
+    const { clipList } = store.prepareClips("cleanup", [createRecord()]);
+    expect(store.estimate("cleanup", clipList, ["claude-opus-5-5"]).unknownPriceModelCount).toBe(1);
+    settingsState.llmThinkingLevel = "low";
+    expect(store.estimate("cleanup", clipList, ["claude-sonnet-5"]).unknownPriceModelCount).toBe(1);
+    // Groq does not read the thinking setting
+    expect(store.estimate("cleanup", clipList, [QWEN_LLM]).unknownPriceModelCount).toBe(0);
+  });
+
   it("applies a cleanup result to the record without a second cleanup", async () => {
     const record = createRecord({ wasEnhanced: true, processedText: "舊的整理" });
     historyState.transcriptionList = [record];
@@ -460,8 +584,7 @@ describe("useForkModelCompareStore: cleanup models", () => {
     await store.start("cleanup", store.prepareClips("cleanup", [record]).clipList, [HAIKU]);
 
     await store.apply("rec-1", HAIKU);
-    expect(historyState.applyComparedCleanupText).toHaveBeenCalledWith(record, "新的整理", expect.any(Number));
-    expect(historyState.applyComparedRawText).not.toHaveBeenCalled();
+    expect(historyState.applyComparedText).toHaveBeenCalledWith(record, "enhance", "新的整理", expect.any(Number));
     expect(historyState.reEnhanceRecord).not.toHaveBeenCalled();
   });
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Fork：歷史紀錄「比較模型」對話框。第一步選語音或潤稿模型，第二步看結果（ForkModelCompareResults）。
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { X } from "lucide-vue-next";
 import type { TranscriptionRecord } from "../../types/transcription";
@@ -56,20 +56,10 @@ function resetPicker() {
   customError.value = "";
 }
 
-watch(
-  () => props.open,
-  (open) => {
-    if (open) {
-      step.value = "pick";
-      store.reset();
-      resetPicker();
-    } else {
-      store.stop();
-    }
-  },
-  { immediate: true },
-);
-
+// RecordsView 用 v-if 掛這個對話框：每次打開都是新的元件，關閉就卸載
+store.reset();
+resetPicker();
+onBeforeUnmount(() => store.stop());
 watch(kind, resetPicker);
 
 function isChosen(modelId: string): boolean {
@@ -88,16 +78,15 @@ function setChosen(modelId: string, checked: boolean | "indeterminate") {
 function addCustom() {
   let modelId = customInput.value.trim();
   if (!modelId) return;
-  if (!modelId.startsWith("openrouter:") && !modelId.startsWith("deepgram:")) {
-    modelId = `openrouter:${modelId}`;
-  }
+  const hasPrefix = modelId.startsWith("openrouter:") || (kind.value === "stt" && modelId.startsWith("deepgram:"));
+  if (!hasPrefix) modelId = `openrouter:${modelId}`;
   if (!store.addCustomModel(kind.value, modelId)) {
-    customError.value = t("settings.fork.modelIdEmpty");
+    customError.value = t(kind.value === "stt" ? "forkCompare.customHint" : "forkCompare.customHintCleanup");
     return;
   }
   customError.value = "";
   customInput.value = "";
-  setChosen(modelId, true);
+  if (modelOptionList.value.find((option) => option.id === modelId)?.hasKey) setChosen(modelId, true);
 }
 
 function removeCustom(modelId: string) {
@@ -117,6 +106,16 @@ function priceText(price: CompareModelPrice | null): string {
     output: formatPrice(price.outputPerMillion),
   });
 }
+
+const estimateText = computed(() => {
+  const { requestCount, knownCost, unknownPriceModelCount } = estimate.value;
+  const parts = [t("forkCompare.estimateRequests", { requests: requestCount })];
+  if (unknownPriceModelCount < chosenModelIdList.value.length) {
+    parts.push(knownCost < 0.01 ? t("forkCompare.estimateTiny") : t("forkCompare.estimate", { cost: knownCost.toFixed(2) }));
+  }
+  if (unknownPriceModelCount > 0) parts.push(t("forkCompare.estimateUnknown", { count: unknownPriceModelCount }));
+  return parts.join(" · ");
+});
 
 function send() {
   if (!canSend.value) return;
@@ -212,16 +211,7 @@ function close() {
       </div>
 
       <DialogFooter class="items-center gap-2 sm:justify-between">
-        <p class="text-xs text-muted-foreground" data-testid="fork-compare-estimate">
-          {{
-            estimate.knownCost < 0.01
-              ? t("forkCompare.estimateTiny", { requests: estimate.requestCount })
-              : t("forkCompare.estimate", { requests: estimate.requestCount, cost: estimate.knownCost.toFixed(2) })
-          }}
-          <template v-if="estimate.unknownPriceModelCount > 0">
-            · {{ t("forkCompare.estimateUnknown", { count: estimate.unknownPriceModelCount }) }}
-          </template>
-        </p>
+        <p class="text-xs text-muted-foreground" data-testid="fork-compare-estimate">{{ estimateText }}</p>
         <div class="flex gap-2">
           <Button variant="outline" @click="close">{{ t("forkCompare.cancel") }}</Button>
           <Button :disabled="!canSend" data-testid="fork-compare-send" @click="send">

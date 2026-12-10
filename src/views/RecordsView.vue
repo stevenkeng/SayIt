@@ -126,6 +126,7 @@ const stats = computed(() => historyStore.dashboardStats);
 const recordIdList = computed(() => recordList.value.map((r) => r.id));
 const {
   selectedIdList: multiSelectedIdList,
+  selectedIdSet: multiSelectedIdSet,
   isMulti: isMultiSelect,
   isSelected: isMultiSelected,
   handleClick: handleMultiSelectClick,
@@ -133,7 +134,7 @@ const {
   clear: clearMultiSelect,
 } = useForkRecordMultiSelect(recordIdList);
 const multiSelectedRecordList = computed(() =>
-  recordList.value.filter((r) => multiSelectedIdList.value.includes(r.id)),
+  recordList.value.filter((r) => multiSelectedIdSet.value.has(r.id)),
 );
 const multiSelectedDurationMs = computed(() =>
   multiSelectedRecordList.value.reduce((sum, r) => sum + r.recordingDurationMs, 0),
@@ -219,7 +220,9 @@ function selectRecord(id: string, shouldScroll = false) {
 function handleRowClick(id: string, event?: MouseEvent) {
   // Fork：⌘／⇧ 點擊是多選，不開抽屜
   if (event && handleMultiSelectClick(id, event, selectedId.value)) {
-    selectRecord(id);
+    // ⌘ 點擊取消一列時，焦點留在還選著的最後一列
+    const rest = multiSelectedIdList.value;
+    selectRecord(rest.length === 0 || rest.includes(id) ? id : rest[rest.length - 1]);
     return;
   }
   selectRecord(id);

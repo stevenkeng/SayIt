@@ -547,6 +547,19 @@ describe("RecordsView 多選（fork）", () => {
     wrapper.unmount();
   });
 
+  it("[P1] ⌘ 點擊取消一列時，那列不再是反白的焦點列", async () => {
+    historyState = threeRecords();
+    const wrapper = mountRecords();
+    await flushPromises();
+
+    await wrapper.find('[data-record-id="c"]').trigger("click", { shiftKey: true });
+    await wrapper.find('[data-record-id="b"]').trigger("click", { metaKey: true });
+    expect(wrapper.find('[data-testid="fork-selection-bar"]').text()).toContain("已選 2 段");
+    expect(wrapper.find('[data-record-id="b"]').attributes("aria-selected")).toBe("false");
+    expect(wrapper.find('[data-testid="detail-text"]').text()).toBe("第三句");
+    wrapper.unmount();
+  });
+
   it("[P1] ⇧ 點擊選範圍；Esc 清除", async () => {
     historyState = threeRecords();
     const wrapper = mountRecords();
