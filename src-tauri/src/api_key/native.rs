@@ -25,7 +25,8 @@ extern "C" {
 pub(super) struct SecurityKeychain;
 
 // Fork: 沒有 Apple Team ID，不能用 iCloud／Data Protection 鑰匙圈與存取群組；
-// 改用登入鑰匙圈，存取權綁在 App 的自簽憑證簽章上，更新後不變。
+// 改用登入鑰匙圈。沒有 Team ID 時，macOS 用每次編譯都不同的 cdhash 認 App，
+// 所以每次更新後，每個項目要再輸入一次密碼（按「永遠允許」）。
 const API_KEY_SERVICE: &str = "io.github.stevenkeng.sayit.apikey";
 const SYNC_SERVICE: &str = "io.github.stevenkeng.sayit.sync";
 

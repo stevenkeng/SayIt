@@ -30,6 +30,11 @@ has quit. API keys are not copied: enter them again in Settings.
 
 Updates signed with the same certificate keep these permissions.
 
+The keychain is different. After each update, macOS asks for the login password once for each
+saved API key. The app has no Apple Team ID, so the keychain knows the app only by the hash of
+each build, and each build has a new hash. Choose "Always Allow": "Allow" asks again at the next
+launch.
+
 ## Compare speech-to-text and cleanup models
 
 History → select records (⌘-click, ⇧-click, ⇧↑↓, ⌘A) → "Compare models…". Choose "Speech
