@@ -791,6 +791,53 @@ export const useHistoryStore = defineStore("history", () => {
   }
 
   /**
+   * Fork：比較模型後「使用這個」：把另一個模型的轉錄結果寫成這筆的原文。
+   * 與重新辨識相同：清空整理結果、樂觀鎖（原文已被改就不覆寫）。
+   */
+  async function applyComparedRawText(
+    record: TranscriptionRecord,
+    rawText: string,
+    transcriptionDurationMs: number,
+  ): Promise<HistoryRetryResult> {
+    if (record.isEditMode || !rawText.trim()) {
+      return { ok: false, errorKey: "history.retranscribeFailed" };
+    }
+    if (!acquireRetryLock(record.id, "transcribe")) {
+      return { ok: false, errorKey: "history.retranscribeFailed" };
+    }
+    try {
+      const res = await getDatabase().execute(UPDATE_ON_RETRANSCRIBE_SQL, [
+        rawText,
+        transcriptionDurationMs,
+        rawText.length,
+        record.id,
+        record.rawText,
+      ]);
+      if (!res?.rowsAffected) {
+        return { ok: false, errorKey: "history.retranscribeFailed" };
+      }
+      notifyHistoryChanged();
+      const updated = applyLocalRecordUpdate(record.id, {
+        status: "success",
+        rawText,
+        processedText: null,
+        wasEnhanced: false,
+        wasModified: null,
+        transcriptionDurationMs,
+        enhancementDurationMs: null,
+        charCount: rawText.length,
+      });
+      void refreshTrayRecent();
+      return { ok: true, record: updated };
+    } catch (err) {
+      captureError(err, { source: "history", step: "apply-compared-text" });
+      return { ok: false, errorKey: "history.retranscribeFailed" };
+    } finally {
+      releaseRetryLock();
+    }
+  }
+
+  /**
    * 歷史紀錄「重新整理」：用既有原文重跑 AI 校對，套用與即時流程相同的長度爆炸防護。
    * 成功則寫入 processed_text 並標記 was_enhanced。只更新該筆，不貼上、不碰 HUD 狀態機。
    */
@@ -967,6 +1014,7 @@ export const useHistoryStore = defineStore("history", () => {
     retryingAction,
     retranscribeRecord,
     reEnhanceRecord,
+    applyComparedRawText,
     refreshTrayRecent,
     startTrayRecentSync,
   };

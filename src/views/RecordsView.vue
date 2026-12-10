@@ -52,6 +52,9 @@ import {
   Trash2,
 } from "lucide-vue-next";
 import { captureError } from "../lib/sentry";
+import { useForkRecordMultiSelect } from "../composables/useForkRecordMultiSelect";
+import ForkSelectionBar from "../components/fork/ForkSelectionBar.vue";
+import ForkSttCompareDialog from "../components/fork/ForkSttCompareDialog.vue";
 
 const { t, locale } = useI18n();
 const historyStore = useHistoryStore();
@@ -118,6 +121,31 @@ const detailText = computed(() => {
   return showRawText.value && hasDistinctRawText.value ? r.rawText : getDisplayText(r);
 });
 const stats = computed(() => historyStore.dashboardStats);
+
+// Fork：多選與比較模型
+const recordIdList = computed(() => recordList.value.map((r) => r.id));
+const {
+  selectedIdList: multiSelectedIdList,
+  isMulti: isMultiSelect,
+  isSelected: isMultiSelected,
+  handleClick: handleMultiSelectClick,
+  handleKeydown: handleMultiSelectKeydown,
+  clear: clearMultiSelect,
+} = useForkRecordMultiSelect(recordIdList);
+const multiSelectedRecordList = computed(() =>
+  recordList.value.filter((r) => multiSelectedIdList.value.includes(r.id)),
+);
+const multiSelectedDurationMs = computed(() =>
+  multiSelectedRecordList.value.reduce((sum, r) => sum + r.recordingDurationMs, 0),
+);
+const isCompareOpen = ref(false);
+const compareRecordList = ref<TranscriptionRecord[]>([]);
+
+function openCompare() {
+  compareRecordList.value = multiSelectedRecordList.value;
+  stopPlayback();
+  isCompareOpen.value = true;
+}
 const avgCharacters = computed(() =>
   stats.value.totalTranscriptions > 0
     ? Math.round(stats.value.totalCharacters / stats.value.totalTranscriptions)
@@ -188,12 +216,18 @@ function selectRecord(id: string, shouldScroll = false) {
   });
 }
 
-function handleRowClick(id: string) {
+function handleRowClick(id: string, event?: MouseEvent) {
+  // Fork：⌘／⇧ 點擊是多選，不開抽屜
+  if (event && handleMultiSelectClick(id, event, selectedId.value)) {
+    selectRecord(id);
+    return;
+  }
   selectRecord(id);
   if (isNarrow.value) isDetailDrawerOpen.value = true;
 }
 
 function moveSelection(delta: number) {
+  clearMultiSelect();
   const list = recordList.value;
   if (list.length === 0) return;
   const index = list.findIndex((r) => r.id === selectedId.value);
@@ -212,6 +246,13 @@ function hasTextSelection(): boolean {
 function handleListKeydown(event: KeyboardEvent) {
   // 列內按鈕（例如失敗列的重試）收到的按鍵交給按鈕自己處理
   if (event.target !== event.currentTarget) return;
+  // Fork：多選（⇧↑↓、⌘A、Esc）
+  const multi = handleMultiSelectKeydown(event, selectedId.value);
+  if (multi.handled) {
+    event.preventDefault();
+    if (multi.focusId) selectRecord(multi.focusId, true);
+    return;
+  }
   if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
   if (hasTextSelection()) return;
   if (event.key === "ArrowDown") {
@@ -574,7 +615,9 @@ onBeforeUnmount(() => {
       <div
         ref="listRef"
         class="min-w-0 flex-1 overflow-y-auto px-2 pb-3 outline-none"
+        :class="{ 'pb-20': isMultiSelect }"
         role="listbox"
+        aria-multiselectable="true"
         tabindex="0"
         :aria-label="$t('records.listLabel')"
         :aria-activedescendant="selectedId ? `record-${selectedId}` : undefined"
@@ -605,10 +648,10 @@ onBeforeUnmount(() => {
             :key="record.id"
             :data-record-id="record.id"
             role="option"
-            :aria-selected="record.id === selectedId"
-            class="group grid h-9 cursor-default grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-2.5 text-sm transition-colors"
-            :class="record.id === selectedId ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'"
-            @click="handleRowClick(record.id)"
+            :aria-selected="record.id === selectedId || isMultiSelected(record.id)"
+            class="group grid h-9 cursor-default grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-2.5 text-sm transition-colors select-none"
+            :class="record.id === selectedId ? 'bg-primary text-primary-foreground' : isMultiSelected(record.id) ? 'bg-primary/15' : 'hover:bg-accent'"
+            @click="handleRowClick(record.id, $event)"
             @dblclick="!isFailed(record) && copyText(record.id, getDisplayText(record))"
           >
             <span class="font-mono text-xs tabular-nums" :class="record.id === selectedId ? '' : 'text-muted-foreground'">
@@ -649,6 +692,18 @@ onBeforeUnmount(() => {
         </div>
         <div ref="sentinelRef" class="h-4" data-testid="records-sentinel" />
       </div>
+
+      <!-- Fork：選了 2 段以上時的比較列 -->
+      <ForkSelectionBar
+        v-if="isMultiSelect"
+        class="absolute bottom-3 left-3 z-30"
+        :class="isNarrow ? 'right-3' : 'right-[20.25rem]'"
+        :count="multiSelectedIdList.length"
+        :duration-ms="multiSelectedDurationMs"
+        @compare="openCompare"
+        @clear="clearMultiSelect"
+      />
+      <ForkSttCompareDialog v-if="isCompareOpen" v-model:open="isCompareOpen" :record-list="compareRecordList" />
 
       <!-- 細節窗格 -->
       <aside

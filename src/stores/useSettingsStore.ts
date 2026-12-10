@@ -1371,8 +1371,9 @@ export const useSettingsStore = defineStore("settings", () => {
     }
   }
 
-  function getWhisperLanguageCode(): string | null {
-    if (selectedSttProviderId.value === "deepgram") {
+  /** Fork：比較模型時傳入要用的模型；沒傳就用設定裡的模型 */
+  function getWhisperLanguageCode(modelId: string = selectedWhisperModelId.value): string | null {
+    if (getSttProviderForModel(modelId) === "deepgram") {
       return getDeepgramLanguageCode(selectedTranscriptionLocale.value, selectedLocale.value);
     }
     return getWhisperCodeForTranscriptionLocale(

@@ -519,3 +519,80 @@ describe("RecordsView 統計列", () => {
     wrapper.unmount();
   });
 });
+
+describe("RecordsView 多選（fork）", () => {
+  function threeRecords() {
+    return makeHistory([
+      createRecord({ id: "a", rawText: "第一句" }),
+      createRecord({ id: "b", rawText: "第二句" }),
+      createRecord({ id: "c", rawText: "第三句" }),
+    ]);
+  }
+
+  it("[P1] ⌘ 點擊加選兩列後出現比較列，一般點擊回到單選", async () => {
+    historyState = threeRecords();
+    const wrapper = mountRecords();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="fork-selection-bar"]').exists()).toBe(false);
+
+    await wrapper.find('[data-record-id="c"]').trigger("click", { metaKey: true });
+    const bar = wrapper.find('[data-testid="fork-selection-bar"]');
+    expect(bar.exists()).toBe(true);
+    expect(bar.text()).toContain("已選 2 段");
+    expect(wrapper.find('[data-record-id="a"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.find('[data-record-id="b"]').attributes("aria-selected")).toBe("false");
+
+    await wrapper.find('[data-record-id="b"]').trigger("click");
+    expect(wrapper.find('[data-testid="fork-selection-bar"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("[P1] ⇧ 點擊選範圍；Esc 清除", async () => {
+    historyState = threeRecords();
+    const wrapper = mountRecords();
+    await flushPromises();
+
+    await wrapper.find('[data-record-id="c"]').trigger("click", { shiftKey: true });
+    expect(wrapper.find('[data-testid="fork-selection-bar"]').text()).toContain("已選 3 段");
+    await wrapper.find('[data-testid="records-list"]').trigger("keydown", { key: "Escape" });
+    expect(wrapper.find('[data-testid="fork-selection-bar"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("[P1] ⇧↓ 延伸選取並移動焦點；一般 ↓ 清掉多選", async () => {
+    historyState = threeRecords();
+    const wrapper = mountRecords();
+    await flushPromises();
+    const list = wrapper.find('[data-testid="records-list"]');
+
+    await list.trigger("keydown", { key: "ArrowDown", shiftKey: true });
+    expect(wrapper.find('[data-testid="fork-selection-bar"]').text()).toContain("已選 2 段");
+    expect(wrapper.find('[data-testid="detail-text"]').text()).toBe("第二句");
+    await list.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.find('[data-testid="fork-selection-bar"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="detail-text"]').text()).toBe("第三句");
+    wrapper.unmount();
+  });
+
+  it("[P1] ⌘A 選全部已載入的列", async () => {
+    historyState = threeRecords();
+    const wrapper = mountRecords();
+    await flushPromises();
+    await wrapper.find('[data-testid="records-list"]').trigger("keydown", { key: "a", metaKey: true });
+    expect(wrapper.find('[data-testid="fork-selection-bar"]').text()).toContain("已選 3 段");
+    wrapper.unmount();
+  });
+
+  it("[P1] 窄視窗：⌘ 點擊不打開細節抽屜", async () => {
+    narrowFlag.value = true;
+    historyState = threeRecords();
+    const wrapper = mountRecords();
+    await flushPromises();
+    const detail = () => wrapper.find('[data-testid="records-detail"]').element as HTMLElement;
+
+    await wrapper.find('[data-record-id="b"]').trigger("click", { metaKey: true });
+    expect(detail().style.display).toBe("none");
+    expect(wrapper.find('[data-testid="fork-selection-bar"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+});

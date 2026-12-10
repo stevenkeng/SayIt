@@ -15,6 +15,7 @@ personal use and is not sent back to the upstream repository.
 | Crash reports | Sentry | None: release builds refuse a Sentry DSN |
 | Updates | Releases of the upstream repository | Releases of this repository |
 | Issue links | Upstream issues | Issues of this repository |
+| History | One record at a time | Select many records (⌘-click, ⇧-click, ⇧↑↓, ⌘A), then "Compare models…": runs several speech models on the same recordings, shows the results side by side (blind by default), and changes a record only when you press "Use this" |
 
 The fork installs next to the upstream app; both can stay installed. On its first launch the
 fork copies the upstream app's data (history, dictionary, settings) once, after the upstream app
@@ -30,6 +31,9 @@ has quit. API keys are not copied: enter them again in Settings.
 Updates signed with the same certificate keep these permissions.
 
 ## Compare speech-to-text and cleanup models
+
+The simple way is in the app: History → select records → "Compare models…". The script below also
+compares cleanup models.
 
 `scripts/stt-ab/run.mjs` sends the same recordings to several models and writes a blind report:
 a HTML file that hides the model names until you press the reveal button. The cleanup requests
