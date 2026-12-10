@@ -1,12 +1,13 @@
-// Fork：歷史紀錄「比較模型」的純函式（排程、費用估計、盲測順序、合併相同結果、計票）。
-// 狀態與 API 呼叫在 stores/useForkSttCompareStore.ts。
+// Fork：歷史紀錄「比較模型」的純函式（費用估計、盲測順序、合併相同結果、計算「不好」）。
+// 狀態與 API 呼叫在 stores/useForkModelCompareStore.ts。
 
 export const MAX_COMPARE_CLIPS = 50;
 export const MAX_COMPARE_MODELS = 8;
 export const COMPARE_CONCURRENCY = 3;
 
 export type CompareCellStatus = "queued" | "running" | "done" | "failed";
-export type CompareWarning = "empty" | "hallucination";
+/** hallucination：語音模型疑似亂生文字；changedMeaning：潤稿結果和原文差太多或長度異常 */
+export type CompareWarning = "empty" | "hallucination" | "changedMeaning";
 
 export interface CompareCell {
   status: CompareCellStatus;
@@ -25,55 +26,29 @@ export interface CompareEstimate {
   requestCount: number;
   /** 價格已知的模型合計（美元） */
   knownCost: number;
-  /** 價格未知（每小時 0）的模型數；介面顯示「價格未知」而不是 $0 */
+  /** 價格未知的模型數；介面顯示「價格未知」而不是 $0 */
   unknownPriceModelCount: number;
 }
 
+/** costForAllClips：一個模型跑完全部紀錄的費用；null＝價格未知 */
 export function estimateCompare(
-  clipDurationMsList: number[],
+  clipCount: number,
   modelIdList: string[],
-  costPerHour: (modelId: string) => number,
+  costForAllClips: (modelId: string) => number | null,
 ): CompareEstimate {
-  const totalHours = clipDurationMsList.reduce((sum, ms) => sum + Math.max(0, ms), 0) / 3_600_000;
   let knownCost = 0;
   let unknownPriceModelCount = 0;
   for (const modelId of modelIdList) {
-    const price = costPerHour(modelId);
-    if (price > 0) knownCost += price * totalHours;
-    else unknownPriceModelCount += 1;
+    const cost = costForAllClips(modelId);
+    if (cost === null) unknownPriceModelCount += 1;
+    else knownCost += cost;
   }
-  return {
-    requestCount: clipDurationMsList.length * modelIdList.length,
-    knownCost,
-    unknownPriceModelCount,
-  };
+  return { requestCount: clipCount * modelIdList.length, knownCost, unknownPriceModelCount };
 }
 
-/** 固定種子的亂數（mulberry32）：同一段錄音每次打開順序相同 */
-function seededRandom(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function hashText(text: string): number {
-  let hash = 2166136261;
-  for (const char of text) {
-    hash ^= char.codePointAt(0) ?? 0;
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
-
-/** 盲測：每段錄音各自打亂模型順序，介面用 A、B、C 代替名稱 */
-export function blindModelOrder(clipId: string, modelIdList: string[]): string[] {
-  const random = seededRandom(hashText(clipId));
-  const order = [...modelIdList];
+/** 盲測：打亂模型順序，介面用 A、B、C 代替名稱 */
+export function shuffled<T>(list: T[], random: () => number = Math.random): T[] {
+  const order = [...list];
   for (let index = order.length - 1; index > 0; index -= 1) {
     const swap = Math.floor(random() * (index + 1));
     [order[index], order[swap]] = [order[swap], order[index]];
@@ -117,18 +92,18 @@ export function buildCompareCards(
   return cardList;
 }
 
-/** 計票：每段錄音投給一張卡；卡上每個模型各得一票 */
-export function tallyVotes(
-  bestByClip: Record<string, string[]>,
+/** 每個模型被標成「不好」的錄音段數 */
+export function countRejects(
+  rejectedByClip: Record<string, string[]>,
   modelIdList: string[],
 ): Record<string, number> {
-  const tally: Record<string, number> = Object.fromEntries(modelIdList.map((id) => [id, 0]));
-  for (const winnerList of Object.values(bestByClip)) {
-    for (const modelId of winnerList) {
-      if (modelId in tally) tally[modelId] += 1;
+  const count: Record<string, number> = Object.fromEntries(modelIdList.map((id) => [id, 0]));
+  for (const rejectedList of Object.values(rejectedByClip)) {
+    for (const modelId of rejectedList) {
+      if (modelId in count) count[modelId] += 1;
     }
   }
-  return tally;
+  return count;
 }
 
 export function letterFor(index: number): string {

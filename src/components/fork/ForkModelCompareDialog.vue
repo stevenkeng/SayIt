@@ -1,16 +1,20 @@
 <script setup lang="ts">
-// Fork：歷史紀錄「比較模型」對話框。第一步選模型，第二步看結果（ForkSttCompareResults）。
+// Fork：歷史紀錄「比較模型」對話框。第一步選語音或潤稿模型，第二步看結果（ForkModelCompareResults）。
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { X } from "lucide-vue-next";
 import type { TranscriptionRecord } from "../../types/transcription";
-import { useForkSttCompareStore } from "../../stores/useForkSttCompareStore";
+import {
+  useForkModelCompareStore,
+  type CompareKind,
+  type CompareModelPrice,
+} from "../../stores/useForkModelCompareStore";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
@@ -19,7 +23,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import ForkSttCompareResults from "./ForkSttCompareResults.vue";
+import ForkModelCompareResults from "./ForkModelCompareResults.vue";
 
 const props = defineProps<{
   open: boolean;
@@ -31,20 +35,26 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const store = useForkSttCompareStore();
+const store = useForkModelCompareStore();
 
 const step = ref<"pick" | "results">("pick");
+const kind = ref<CompareKind>("stt");
 const chosenModelIdList = ref<string[]>([]);
-const hideNames = ref(true);
 const customInput = ref("");
 const customError = ref("");
 
-const prepared = computed(() => store.prepareClips(props.recordList));
-const skippedCount = computed(() => prepared.value.skip.noAudio + prepared.value.skip.editMode);
-const estimate = computed(() => store.estimate(prepared.value.clipList, chosenModelIdList.value));
+const modelOptionList = computed(() => store.modelOptionsFor(kind.value));
+const prepared = computed(() => store.prepareClips(kind.value, props.recordList));
+const estimate = computed(() => store.estimate(kind.value, prepared.value.clipList, chosenModelIdList.value));
 const canSend = computed(
   () => prepared.value.clipList.length > 0 && chosenModelIdList.value.length > 0,
 );
+
+function resetPicker() {
+  chosenModelIdList.value = store.initialModelSelection(kind.value);
+  customInput.value = "";
+  customError.value = "";
+}
 
 watch(
   () => props.open,
@@ -52,16 +62,15 @@ watch(
     if (open) {
       step.value = "pick";
       store.reset();
-      chosenModelIdList.value = store.initialModelSelection();
-      hideNames.value = store.isHidingNames;
-      customInput.value = "";
-      customError.value = "";
+      resetPicker();
     } else {
       store.stop();
     }
   },
   { immediate: true },
 );
+
+watch(kind, resetPicker);
 
 function isChosen(modelId: string): boolean {
   return chosenModelIdList.value.includes(modelId);
@@ -82,33 +91,37 @@ function addCustom() {
   if (!modelId.startsWith("openrouter:") && !modelId.startsWith("deepgram:")) {
     modelId = `openrouter:${modelId}`;
   }
-  const added = store.addCustomModel(modelId);
-  if (!added) {
+  if (!store.addCustomModel(kind.value, modelId)) {
     customError.value = t("settings.fork.modelIdEmpty");
     return;
   }
   customError.value = "";
   customInput.value = "";
-  setChosen(added, true);
+  setChosen(modelId, true);
 }
 
 function removeCustom(modelId: string) {
   setChosen(modelId, false);
-  store.removeCustomModel(modelId);
+  store.removeCustomModel(kind.value, modelId);
 }
 
 function formatPrice(price: number): string {
   return price < 0.01 ? "0.01" : price.toFixed(2);
 }
 
+function priceText(price: CompareModelPrice | null): string {
+  if (!price) return t("forkCompare.priceUnknown");
+  if ("perHour" in price) return t("forkCompare.perHour", { price: formatPrice(price.perHour) });
+  return t("forkCompare.perMillionTokens", {
+    input: formatPrice(price.inputPerMillion),
+    output: formatPrice(price.outputPerMillion),
+  });
+}
+
 function send() {
   if (!canSend.value) return;
   step.value = "results";
-  void store.start(
-    prepared.value.clipList,
-    chosenModelIdList.value,
-    hideNames.value && chosenModelIdList.value.length >= 2,
-  );
+  void store.start(kind.value, prepared.value.clipList, chosenModelIdList.value);
 }
 
 function close() {
@@ -126,17 +139,26 @@ function close() {
       <DialogHeader>
         <DialogTitle>{{ t("forkCompare.pickTitle") }}</DialogTitle>
         <DialogDescription>
-          {{ t("forkCompare.pickDescription", { count: prepared.clipList.length }) }}
-          <span v-if="skippedCount > 0" class="block">{{ t("forkCompare.skipped", { count: skippedCount }) }}</span>
+          {{ t(kind === "stt" ? "forkCompare.pickDescription" : "forkCompare.pickDescriptionCleanup", { count: prepared.clipList.length }) }}
+          <span v-if="prepared.skip.unusable > 0" class="block">
+            {{ t(kind === "stt" ? "forkCompare.skipped" : "forkCompare.skippedCleanup", { count: prepared.skip.unusable }) }}
+          </span>
           <span v-if="prepared.skip.overLimit > 0" class="block">
             {{ t("forkCompare.overLimit", { max: store.maxClipCount, count: prepared.skip.overLimit }) }}
           </span>
         </DialogDescription>
       </DialogHeader>
 
+      <Tabs v-model="kind">
+        <TabsList class="w-full">
+          <TabsTrigger value="stt" data-testid="fork-compare-kind-stt">{{ t("forkCompare.kindStt") }}</TabsTrigger>
+          <TabsTrigger value="cleanup" data-testid="fork-compare-kind-cleanup">{{ t("forkCompare.kindCleanup") }}</TabsTrigger>
+        </TabsList>
+      </Tabs>
+
       <div class="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
         <div
-          v-for="option in store.modelOptionList"
+          v-for="option in modelOptionList"
           :key="option.id"
           class="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-accent"
           :class="{ 'opacity-60': !option.hasKey }"
@@ -153,9 +175,7 @@ function close() {
           </label>
           <Badge v-if="option.isCurrent" variant="secondary">{{ t("forkCompare.current") }}</Badge>
           <Badge v-if="!option.hasKey" variant="outline">{{ t("forkCompare.noKey") }}</Badge>
-          <span class="w-28 shrink-0 text-right text-xs text-muted-foreground">
-            {{ option.costPerHour > 0 ? t("forkCompare.perHour", { price: formatPrice(option.costPerHour) }) : t("forkCompare.priceUnknown") }}
-          </span>
+          <span class="shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground">{{ priceText(option.price) }}</span>
           <Button
             v-if="option.isCustom && !option.isCurrent"
             size="icon"
@@ -175,7 +195,7 @@ function close() {
           <Input
             id="fork-compare-custom"
             v-model="customInput"
-            :placeholder="t('forkCompare.customPlaceholder')"
+            :placeholder="t(kind === 'stt' ? 'forkCompare.customPlaceholder' : 'forkCompare.customPlaceholderCleanup')"
             autocomplete="off"
             spellcheck="false"
             class="flex-1 font-mono text-xs"
@@ -186,12 +206,9 @@ function close() {
           </Button>
         </div>
         <p v-if="customError" role="alert" class="text-sm text-destructive">{{ customError }}</p>
-        <p class="text-xs text-muted-foreground">{{ t("forkCompare.customHint") }}</p>
-      </div>
-
-      <div v-if="chosenModelIdList.length >= 2" class="flex items-center gap-2">
-        <Switch id="fork-compare-hide-names" :model-value="hideNames" @update:model-value="hideNames = $event" />
-        <Label for="fork-compare-hide-names">{{ t("forkCompare.hideNames") }}</Label>
+        <p class="text-xs text-muted-foreground">
+          {{ t(kind === "stt" ? "forkCompare.customHint" : "forkCompare.customHintCleanup") }}
+        </p>
       </div>
 
       <DialogFooter class="items-center gap-2 sm:justify-between">
@@ -219,7 +236,7 @@ function close() {
       class="flex h-[88vh] flex-col gap-3 sm:max-w-5xl"
       data-testid="fork-compare-results"
     >
-      <ForkSttCompareResults @back="step = 'pick'" @close="close" />
+      <ForkModelCompareResults @back="step = 'pick'" @close="close" />
     </DialogContent>
   </Dialog>
 </template>

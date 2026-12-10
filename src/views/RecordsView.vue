@@ -54,7 +54,7 @@ import {
 import { captureError } from "../lib/sentry";
 import { useForkRecordMultiSelect } from "../composables/useForkRecordMultiSelect";
 import ForkSelectionBar from "../components/fork/ForkSelectionBar.vue";
-import ForkSttCompareDialog from "../components/fork/ForkSttCompareDialog.vue";
+import ForkModelCompareDialog from "../components/fork/ForkModelCompareDialog.vue";
 
 const { t, locale } = useI18n();
 const historyStore = useHistoryStore();
@@ -703,7 +703,7 @@ onBeforeUnmount(() => {
         @compare="openCompare"
         @clear="clearMultiSelect"
       />
-      <ForkSttCompareDialog v-if="isCompareOpen" v-model:open="isCompareOpen" :record-list="compareRecordList" />
+      <ForkModelCompareDialog v-if="isCompareOpen" v-model:open="isCompareOpen" :record-list="compareRecordList" />
 
       <!-- 細節窗格 -->
       <aside

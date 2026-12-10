@@ -1,77 +1,120 @@
-// Fork：歷史紀錄「比較模型」。用選取的錄音跑多個語音模型，結果只放記憶體，不改紀錄；
-// 使用者按「使用這個」才寫回（useHistoryStore.applyComparedRawText）。
+// Fork：歷史紀錄「比較模型」。用選取的紀錄跑多個語音模型或潤稿模型，結果只放記憶體，不改紀錄；
+// 使用者按「使用這個」才寫回（useHistoryStore.applyComparedRawText／applyComparedCleanupText）。
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { TranscriptionRecord } from "../types/transcription";
 import type { TranscriptionResult } from "../types/audio";
-import type { WhisperModelId } from "../lib/modelRegistry";
 import {
+  LLM_MODEL_LIST,
   WHISPER_MODEL_LIST,
+  findLlmModelConfig,
   findWhisperModelConfig,
   getSttProviderForModel,
   isDeepgramModelId,
   isOpenRouterModelId,
+  type ApiKeyProviderId,
+  type LlmModelId,
+  type WhisperModelId,
 } from "../lib/modelRegistry";
-import { calculateWhisperCostCeiling } from "../lib/apiPricing";
+import { getProviderIdForModel } from "../lib/llmProvider";
+import { enhanceWithAnomalyGuard } from "../lib/enhancer";
 import { applyTranscriptTextTransforms } from "../lib/transcriptTextTransforms";
 import { detectHallucination } from "../lib/hallucinationDetector";
-import { extractErrorMessage, getTranscriptionErrorMessage } from "../lib/errorUtils";
-import { captureError } from "../lib/sentry";
+import {
+  extractErrorMessage,
+  getEnhancementErrorMessage,
+  getTranscriptionErrorMessage,
+} from "../lib/errorUtils";
 import {
   COMPARE_CONCURRENCY,
   MAX_COMPARE_CLIPS,
   MAX_COMPARE_MODELS,
-  blindModelOrder,
   buildCompareCards,
   cellKey,
+  countRejects,
   estimateCompare,
   letterFor,
-  tallyVotes,
+  shuffled,
   type CompareCard,
   type CompareCell,
   type CompareEstimate,
-} from "../lib/forkSttCompare";
-import { useHistoryStore } from "./useHistoryStore";
+  type CompareWarning,
+} from "../lib/forkModelCompare";
+import { getEffectiveTranscriptLocale, useHistoryStore } from "./useHistoryStore";
 import { useSettingsStore } from "./useSettingsStore";
 import { useVocabularyStore } from "./useVocabularyStore";
 
-const SAVED_MODELS_KEY = "fork.sttCompare.models";
-const SAVED_CUSTOM_MODELS_KEY = "fork.sttCompare.customModels";
-const SAVED_HIDE_NAMES_KEY = "fork.sttCompare.hideNames";
+/** stt＝語音模型（重新轉錄錄音檔）；cleanup＝潤稿模型（重新整理目前的原文） */
+export type CompareKind = "stt" | "cleanup";
+
+// stt 的 key 沿用第一版的名稱，留住使用者已加的模型
+const SAVED_MODELS_KEY: Record<CompareKind, string> = {
+  stt: "fork.sttCompare.models",
+  cleanup: "fork.cleanupCompare.models",
+};
+const SAVED_CUSTOM_MODELS_KEY: Record<CompareKind, string> = {
+  stt: "fork.sttCompare.customModels",
+  cleanup: "fork.cleanupCompare.customModels",
+};
 
 export interface CompareClip {
   id: string;
   timestamp: number;
   durationMs: number;
-  audioFilePath: string;
+  audioFilePath: string | null;
   savedRawText: string;
   /** 原本有 AI 整理結果：套用新原文後自動重新整理 */
   hadCleanup: boolean;
 }
 
+export type CompareModelPrice =
+  | { perHour: number }
+  | { inputPerMillion: number; outputPerMillion: number };
+
 export interface CompareModelOption {
   id: string;
   displayName: string;
-  /** 每小時價格；0＝未知 */
-  costPerHour: number;
+  /** null＝價格未知 */
+  price: CompareModelPrice | null;
   hasKey: boolean;
   isCurrent: boolean;
   isCustom: boolean;
 }
 
 export interface CompareSkipCount {
-  noAudio: number;
-  editMode: number;
+  /** 語音：沒有錄音檔；潤稿：沒有原文；兩者都略過編輯模式 */
+  unusable: number;
   overLimit: number;
 }
 
-const SERVICE_LABEL = { groq: "Groq", openrouter: "OpenRouter", deepgram: "Deepgram" } as const;
+const SERVICE_LABEL: Record<ApiKeyProviderId, string> = {
+  groq: "Groq",
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  gemini: "Gemini",
+  openrouter: "OpenRouter",
+  deepgram: "Deepgram",
+};
+
+function providerFor(kind: CompareKind, modelId: string): ApiKeyProviderId {
+  return kind === "stt" ? getSttProviderForModel(modelId) : getProviderIdForModel(modelId);
+}
 
 /** 名稱加上服務：Groq 和 OpenRouter 都有「Whisper Large V3」 */
-function displayNameFor(modelId: string): string {
-  const name = findWhisperModelConfig(modelId)?.displayName ?? modelId;
-  return `${name} (${SERVICE_LABEL[getSttProviderForModel(modelId)]})`;
+function displayNameFor(kind: CompareKind, modelId: string): string {
+  const config = kind === "stt" ? findWhisperModelConfig(modelId) : findLlmModelConfig(modelId);
+  return `${config?.displayName ?? modelId} (${SERVICE_LABEL[providerFor(kind, modelId)]})`;
+}
+
+function priceFor(kind: CompareKind, modelId: string): CompareModelPrice | null {
+  if (kind === "stt") {
+    const perHour = findWhisperModelConfig(modelId)?.costPerHour ?? 0;
+    return perHour > 0 ? { perHour } : null;
+  }
+  const config = findLlmModelConfig(modelId);
+  if (!config || config.outputCostPerMillion <= 0) return null;
+  return { inputPerMillion: config.inputCostPerMillion, outputPerMillion: config.outputCostPerMillion };
 }
 
 function readSavedList(key: string): string[] {
@@ -83,92 +126,115 @@ function readSavedList(key: string): string[] {
   }
 }
 
-export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
+interface CellResult {
+  text: string;
+  durationMs: number;
+  warning?: CompareWarning;
+}
+
+export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
   const settingsStore = useSettingsStore();
   const historyStore = useHistoryStore();
   const vocabularyStore = useVocabularyStore();
 
+  const kind = ref<CompareKind>("stt");
   const clipList = ref<CompareClip[]>([]);
   const modelIdList = ref<string[]>([]);
   const cells = ref<Record<string, CompareCell>>({});
-  const bestByClip = ref<Record<string, string[]>>({});
+  /** 盲測時每段的模型順序；不是盲測就是空的 */
+  const blindOrderByClip = ref<Record<string, string[]>>({});
+  /** 每段被標成「不好」的模型 */
+  const rejectedByClip = ref<Record<string, string[]>>({});
   const appliedModelByClip = ref<Record<string, string>>({});
   const applyErrorByClip = ref<Record<string, string>>({});
-  const isHidingNames = ref(localStorage.getItem(SAVED_HIDE_NAMES_KEY) !== "false");
   const isRevealed = ref(false);
   const isRunning = ref(false);
   const isApplying = ref(false);
-  const customModelIdList = ref<string[]>(readSavedList(SAVED_CUSTOM_MODELS_KEY));
+  const customModelIdList = ref<Record<CompareKind, string[]>>({
+    stt: readSavedList(SAVED_CUSTOM_MODELS_KEY.stt),
+    cleanup: readSavedList(SAVED_CUSTOM_MODELS_KEY.cleanup),
+  });
   let isStopRequested = false;
-  let termListPromise: Promise<string[]> | null = null;
+  let whisperTermListPromise: Promise<string[]> | null = null;
 
   // ── 選模型 ──
 
-  function hasKeyFor(modelId: string): boolean {
-    switch (getSttProviderForModel(modelId)) {
+  function currentModelId(forKind: CompareKind): string {
+    return forKind === "stt" ? settingsStore.selectedWhisperModelId : settingsStore.selectedLlmModelId;
+  }
+
+  function hasKeyFor(provider: ApiKeyProviderId): boolean {
+    switch (provider) {
+      case "groq":
+        return settingsStore.hasGroqApiKey;
+      case "openai":
+        return settingsStore.openaiApiKey !== "";
+      case "anthropic":
+        return settingsStore.anthropicApiKey !== "";
+      case "gemini":
+        return settingsStore.geminiApiKey !== "";
       case "openrouter":
         return settingsStore.openrouterApiKey !== "";
       case "deepgram":
         return settingsStore.deepgramApiKey !== "";
-      default:
-        return settingsStore.hasGroqApiKey;
     }
   }
 
-  const modelOptionList = computed<CompareModelOption[]>(() => {
-    const idList = [
-      ...WHISPER_MODEL_LIST.map((model) => model.id as string),
-      ...customModelIdList.value,
-    ];
-    if (!idList.includes(settingsStore.selectedWhisperModelId)) {
-      idList.unshift(settingsStore.selectedWhisperModelId);
-    }
-    return [...new Set(idList)].map((id) => {
-      const config = findWhisperModelConfig(id);
-      return {
-        id,
-        displayName: displayNameFor(id),
-        costPerHour: config?.costPerHour ?? 0,
-        hasKey: hasKeyFor(id),
-        isCurrent: id === settingsStore.selectedWhisperModelId,
-        isCustom: !WHISPER_MODEL_LIST.some((model) => model.id === id),
-      };
-    });
-  });
+  function modelOptionsFor(forKind: CompareKind): CompareModelOption[] {
+    const presetIdList: string[] = forKind === "stt"
+      ? WHISPER_MODEL_LIST.map((model) => model.id)
+      : LLM_MODEL_LIST.map((model) => model.id);
+    const current = currentModelId(forKind);
+    const idList = [...presetIdList, ...customModelIdList.value[forKind]];
+    if (!idList.includes(current)) idList.unshift(current);
+    return [...new Set(idList)].map((id) => ({
+      id,
+      displayName: displayNameFor(forKind, id),
+      price: priceFor(forKind, id),
+      hasKey: hasKeyFor(providerFor(forKind, id)),
+      isCurrent: id === current,
+      isCustom: !presetIdList.includes(id),
+    }));
+  }
 
   /** 上次選的模型（還在清單上、有金鑰的）；第一次用就預選目前的模型 */
-  function initialModelSelection(): string[] {
-    const saved = readSavedList(SAVED_MODELS_KEY);
-    const usable = new Set(modelOptionList.value.filter((option) => option.hasKey).map((option) => option.id));
-    const restored = saved.filter((id) => usable.has(id));
-    return restored.length > 0 ? restored : [settingsStore.selectedWhisperModelId];
+  function initialModelSelection(forKind: CompareKind): string[] {
+    const usable = new Set(modelOptionsFor(forKind).filter((option) => option.hasKey).map((option) => option.id));
+    const restored = readSavedList(SAVED_MODELS_KEY[forKind]).filter((id) => usable.has(id));
+    return restored.length > 0 ? restored : [currentModelId(forKind)];
   }
 
-  /** 加入清單外的模型 ID（OpenRouter slug 或 Deepgram 模型）；回傳加入後的完整 ID */
-  function addCustomModel(modelId: string): string | null {
-    if (!isOpenRouterModelId(modelId) && !isDeepgramModelId(modelId)) return null;
-    if (!customModelIdList.value.includes(modelId)) {
-      customModelIdList.value = [...customModelIdList.value, modelId];
-      localStorage.setItem(SAVED_CUSTOM_MODELS_KEY, JSON.stringify(customModelIdList.value));
+  /** 加入清單外的模型 ID；語音可用 openrouter: 或 deepgram:，潤稿只能用 openrouter:。格式不對回傳 false */
+  function addCustomModel(forKind: CompareKind, modelId: string): boolean {
+    const isValid = isOpenRouterModelId(modelId) || (forKind === "stt" && isDeepgramModelId(modelId));
+    if (!isValid) return false;
+    if (!customModelIdList.value[forKind].includes(modelId)) {
+      saveCustomModels(forKind, [...customModelIdList.value[forKind], modelId]);
     }
-    return modelId;
+    return true;
   }
 
-  function removeCustomModel(modelId: string) {
-    customModelIdList.value = customModelIdList.value.filter((id) => id !== modelId);
-    localStorage.setItem(SAVED_CUSTOM_MODELS_KEY, JSON.stringify(customModelIdList.value));
+  function removeCustomModel(forKind: CompareKind, modelId: string) {
+    saveCustomModels(forKind, customModelIdList.value[forKind].filter((id) => id !== modelId));
   }
 
-  // ── 選錄音 ──
+  function saveCustomModels(forKind: CompareKind, idList: string[]) {
+    customModelIdList.value = { ...customModelIdList.value, [forKind]: idList };
+    localStorage.setItem(SAVED_CUSTOM_MODELS_KEY[forKind], JSON.stringify(idList));
+  }
 
-  function prepareClips(recordList: TranscriptionRecord[]): { clipList: CompareClip[]; skip: CompareSkipCount } {
-    const skip: CompareSkipCount = { noAudio: 0, editMode: 0, overLimit: 0 };
+  // ── 選紀錄 ──
+
+  function prepareClips(
+    forKind: CompareKind,
+    recordList: TranscriptionRecord[],
+  ): { clipList: CompareClip[]; skip: CompareSkipCount } {
+    const skip: CompareSkipCount = { unusable: 0, overLimit: 0 };
     const usable: CompareClip[] = [];
     for (const record of recordList) {
-      if (record.isEditMode) {
-        skip.editMode += 1;
-      } else if (!record.audioFilePath) {
-        skip.noAudio += 1;
+      const hasInput = forKind === "stt" ? !!record.audioFilePath : record.rawText.trim() !== "";
+      if (record.isEditMode || !hasInput) {
+        skip.unusable += 1;
       } else if (usable.length >= MAX_COMPARE_CLIPS) {
         skip.overLimit += 1;
       } else {
@@ -187,21 +253,24 @@ export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
     return { clipList: usable, skip };
   }
 
-  function estimate(clips: CompareClip[], models: string[]): CompareEstimate {
-    return estimateCompare(
-      clips.map((clip) => clip.durationMs),
-      models,
-      (id) => findWhisperModelConfig(id)?.costPerHour ?? 0,
-    );
+  /** 潤稿的 token 用字數估計（中文約一字一 token）：輸入＝提示詞＋原文，輸出＝原文長度 */
+  function estimate(forKind: CompareKind, clips: CompareClip[], models: string[]): CompareEstimate {
+    return estimateCompare(clips.length, models, (modelId) => {
+      const price = priceFor(forKind, modelId);
+      if (!price) return null;
+      if ("perHour" in price) {
+        const hours = clips.reduce((sum, clip) => sum + Math.max(0, clip.durationMs), 0) / 3_600_000;
+        return price.perHour * hours;
+      }
+      const promptLength = settingsStore.getAiPrompt().length;
+      return clips.reduce((sum, clip) => {
+        const textLength = clip.savedRawText.length;
+        return sum + ((promptLength + textLength) * price.inputPerMillion + textLength * price.outputPerMillion) / 1_000_000;
+      }, 0);
+    });
   }
 
   // ── 執行 ──
-
-  function effectiveTranscriptLocale(): string {
-    return settingsStore.selectedTranscriptionLocale === "auto"
-      ? settingsStore.selectedLocale
-      : settingsStore.selectedTranscriptionLocale;
-  }
 
   function setCell(clipId: string, modelId: string, cell: CompareCell) {
     cells.value = { ...cells.value, [cellKey(clipId, modelId)]: cell };
@@ -211,58 +280,73 @@ export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
     return cells.value[cellKey(clipId, modelId)] ?? { status: "queued" };
   }
 
-  async function transcribeCell(clip: CompareClip, modelId: string): Promise<void> {
+  async function transcribe(clip: CompareClip, modelId: string): Promise<CellResult> {
+    const apiKey = await settingsStore.readApiKeyForRequest(getSttProviderForModel(modelId));
+    if (!apiKey) throw new Error("API_KEY_MISSING");
+    whisperTermListPromise ??= vocabularyStore.getWhisperTermList(settingsStore.isSmartDictionaryEnabled);
+    const termList = await whisperTermListPromise;
+    const result = await invoke<TranscriptionResult>("retranscribe_from_file", {
+      filePath: clip.audioFilePath,
+      apiKey,
+      vocabularyTermList: termList.length > 0 ? termList : null,
+      modelId,
+      language: settingsStore.getWhisperLanguageCode(modelId),
+    });
+    historyStore.recordWhisperUsage(clip.id, clip.durationMs, modelId);
+
+    const text = applyTranscriptTextTransforms(result.rawText ?? "", getEffectiveTranscriptLocale(settingsStore)).trim();
+    const hallucination = detectHallucination({
+      rawText: text,
+      recordingDurationMs: clip.durationMs > 0 ? clip.durationMs : Number.MAX_SAFE_INTEGER,
+      peakEnergyLevel: result.peakEnergyLevel,
+      rmsEnergyLevel: result.rmsEnergyLevel,
+      noSpeechProbability: result.noSpeechProbability,
+    });
+    return {
+      text,
+      durationMs: Math.round(result.transcriptionDurationMs),
+      warning: text === "" ? "empty" : hallucination.isHallucination ? "hallucination" : undefined,
+    };
+  }
+
+  /** 和歷史紀錄「重新整理」相同的提示詞、詞彙與守衛，只是換模型 */
+  async function cleanUp(clip: CompareClip, modelId: string): Promise<CellResult> {
+    const termList = await vocabularyStore.getAiTermList(clip.savedRawText);
+    const startTime = performance.now();
+    const result = await enhanceWithAnomalyGuard(
+      clip.savedRawText,
+      () => settingsStore.readApiKeyForRequest(getProviderIdForModel(modelId)),
+      {
+        systemPrompt: settingsStore.getAiPrompt(),
+        thinking: settingsStore.llmThinkingLevel,
+        vocabularyTermList: termList.length > 0 ? termList : undefined,
+        modelId,
+        transcriptLocale: getEffectiveTranscriptLocale(settingsStore),
+        promptLocale: settingsStore.getAiPromptLocale(),
+        isRevisedBuiltinPrompt: settingsStore.promptMode === "minimal",
+      },
+    );
+    historyStore.recordChatUsage(clip.id, result.usage, modelId);
+    if (result.wasEmptyResponse) {
+      return { text: "", durationMs: Math.round(performance.now() - startTime), warning: "empty" };
+    }
+    return {
+      text: result.text.trim(),
+      durationMs: Math.round(performance.now() - startTime),
+      warning: result.wasAnomalous || result.wasDrift ? "changedMeaning" : undefined,
+    };
+  }
+
+  async function runCell(clip: CompareClip, modelId: string): Promise<void> {
+    const runKind = kind.value;
     setCell(clip.id, modelId, { status: "running" });
     try {
-      const apiKey = await settingsStore.readApiKeyForRequest(getSttProviderForModel(modelId));
-      if (!apiKey) {
-        setCell(clip.id, modelId, { status: "failed", errorMessage: getTranscriptionErrorMessage(new Error("API_KEY_MISSING")) });
-        return;
-      }
-      termListPromise ??= vocabularyStore.getWhisperTermList(settingsStore.isSmartDictionaryEnabled);
-      const termList = await termListPromise;
-      const result = await invoke<TranscriptionResult>("retranscribe_from_file", {
-        filePath: clip.audioFilePath,
-        apiKey,
-        vocabularyTermList: termList.length > 0 ? termList : null,
-        modelId,
-        language: settingsStore.getWhisperLanguageCode(modelId),
-      });
-      void historyStore
-        .addApiUsage({
-          id: crypto.randomUUID(),
-          transcriptionId: clip.id,
-          apiType: "whisper",
-          model: modelId,
-          promptTokens: null,
-          completionTokens: null,
-          totalTokens: null,
-          promptTimeMs: null,
-          completionTimeMs: null,
-          totalTimeMs: null,
-          audioDurationMs: clip.durationMs,
-          estimatedCostCeiling: calculateWhisperCostCeiling(clip.durationMs, modelId),
-        })
-        .catch((err) => captureError(err, { source: "stt-compare", step: "usage" }));
-
-      const text = applyTranscriptTextTransforms(result.rawText ?? "", effectiveTranscriptLocale()).trim();
-      const hallucination = detectHallucination({
-        rawText: text,
-        recordingDurationMs: clip.durationMs > 0 ? clip.durationMs : Number.MAX_SAFE_INTEGER,
-        peakEnergyLevel: result.peakEnergyLevel,
-        rmsEnergyLevel: result.rmsEnergyLevel,
-        noSpeechProbability: result.noSpeechProbability,
-      });
-      setCell(clip.id, modelId, {
-        status: "done",
-        text,
-        durationMs: Math.round(result.transcriptionDurationMs),
-        warning: text === "" ? "empty" : hallucination.isHallucination ? "hallucination" : undefined,
-      });
+      const result = runKind === "stt" ? await transcribe(clip, modelId) : await cleanUp(clip, modelId);
+      setCell(clip.id, modelId, { status: "done", ...result });
     } catch (err) {
       setCell(clip.id, modelId, {
         status: "failed",
-        errorMessage: getTranscriptionErrorMessage(err),
+        errorMessage: runKind === "stt" ? getTranscriptionErrorMessage(err) : getEnhancementErrorMessage(err),
         errorDetail: extractErrorMessage(err).slice(0, 300),
       });
     }
@@ -276,30 +360,31 @@ export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
       while (next < jobList.length && !isStopRequested) {
         const job = jobList[next];
         next += 1;
-        await transcribeCell(job.clip, job.modelId);
+        await runCell(job.clip, job.modelId);
       }
     };
     try {
       await Promise.all(Array.from({ length: Math.min(COMPARE_CONCURRENCY, jobList.length) }, worker));
     } finally {
       isRunning.value = false;
-      termListPromise = null;
+      whisperTermListPromise = null;
     }
   }
 
-  async function start(clips: CompareClip[], models: string[], hideNames: boolean) {
+  /** 兩個以上的模型就盲測：先用 A、B、C 代替名稱，按「顯示模型名稱」才揭曉 */
+  async function start(forKind: CompareKind, clips: CompareClip[], models: string[]) {
     const limitedModels = models.slice(0, MAX_COMPARE_MODELS);
+    const isBlindRun = limitedModels.length >= 2;
+    clearResults();
+    kind.value = forKind;
     clipList.value = clips;
     modelIdList.value = limitedModels;
-    cells.value = {};
-    bestByClip.value = {};
-    appliedModelByClip.value = {};
-    applyErrorByClip.value = {};
-    isHidingNames.value = hideNames;
-    isRevealed.value = !hideNames;
-    localStorage.setItem(SAVED_MODELS_KEY, JSON.stringify(limitedModels));
-    localStorage.setItem(SAVED_HIDE_NAMES_KEY, String(hideNames));
-    // 一段錄音的所有模型排在一起，結果由上而下依序出現
+    blindOrderByClip.value = isBlindRun
+      ? Object.fromEntries(clips.map((clip) => [clip.id, shuffled(limitedModels)]))
+      : {};
+    isRevealed.value = !isBlindRun;
+    localStorage.setItem(SAVED_MODELS_KEY[forKind], JSON.stringify(limitedModels));
+    // 一段的所有模型排在一起，結果由上而下依序出現
     const jobList = clips.flatMap((clip) => limitedModels.map((modelId) => ({ clip, modelId })));
     await runQueue(jobList);
   }
@@ -314,37 +399,43 @@ export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
     await runQueue([{ clip, modelId }]);
   }
 
-  // ── 顯示與投票 ──
+  // ── 顯示與標記 ──
+
+  const isBlind = computed(() => !isRevealed.value);
+
+  function orderFor(clipId: string): string[] {
+    return blindOrderByClip.value[clipId] ?? modelIdList.value;
+  }
 
   function cardListFor(clipId: string): CompareCard[] {
-    const order = isHidingNames.value ? blindModelOrder(clipId, modelIdList.value) : modelIdList.value;
-    return buildCompareCards(order, (modelId) => cellOf(clipId, modelId));
+    return buildCompareCards(orderFor(clipId), (modelId) => cellOf(clipId, modelId));
   }
 
   /** 卡片標題：盲測時是 A、B（相同結果合併成「A · C」），揭曉後是模型名稱 */
   function cardLabel(clipId: string, card: CompareCard): string {
-    if (isHidingNames.value && !isRevealed.value) {
-      const order = blindModelOrder(clipId, modelIdList.value);
-      return card.modelIdList.map((id) => letterFor(order.indexOf(id))).join(" · ");
+    if (isBlind.value) {
+      return card.modelIdList.map((id) => letterFor(orderFor(clipId).indexOf(id))).join(" · ");
     }
-    return card.modelIdList.map(displayNameFor).join(" · ");
+    return card.modelIdList.map((id) => displayNameFor(kind.value, id)).join(" · ");
   }
 
-  function isBest(clipId: string, card: CompareCard): boolean {
-    const winnerList = bestByClip.value[clipId] ?? [];
-    return card.modelIdList.length > 0 && card.modelIdList.every((id) => winnerList.includes(id));
+  function isRejected(clipId: string, card: CompareCard): boolean {
+    const rejectedList = rejectedByClip.value[clipId] ?? [];
+    return card.modelIdList.every((id) => rejectedList.includes(id));
   }
 
-  /** 每段錄音只能投一張卡；再按一次取消 */
-  function toggleBest(clipId: string, card: CompareCard) {
-    const next = { ...bestByClip.value };
-    if (isBest(clipId, card)) delete next[clipId];
-    else next[clipId] = [...card.modelIdList];
-    bestByClip.value = next;
+  /** 一段可以標很多張卡；再按一次取消 */
+  function toggleRejected(clipId: string, card: CompareCard) {
+    const rejectedList = rejectedByClip.value[clipId] ?? [];
+    const nextList = isRejected(clipId, card)
+      ? rejectedList.filter((id) => !card.modelIdList.includes(id))
+      : [...new Set([...rejectedList, ...card.modelIdList])];
+    rejectedByClip.value = { ...rejectedByClip.value, [clipId]: nextList };
   }
 
-  const voteTally = computed(() => tallyVotes(bestByClip.value, modelIdList.value));
-  const votedClipCount = computed(() => Object.keys(bestByClip.value).length);
+  const markedClipCount = computed(
+    () => Object.values(rejectedByClip.value).filter((list) => list.length > 0).length,
+  );
 
   const progress = computed(() => {
     const total = clipList.value.length * modelIdList.value.length;
@@ -352,27 +443,24 @@ export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
     return { finished, total };
   });
 
-  /** 揭曉後的總表：票數、失敗數、平均秒數 */
-  const summaryList = computed(() =>
-    modelIdList.value
+  /** 揭曉後的總表：「不好」加失敗最少的在上面 */
+  const summaryList = computed(() => {
+    const rejectCount = countRejects(rejectedByClip.value, modelIdList.value);
+    return modelIdList.value
       .map((modelId) => {
-        const doneList = clipList.value
-          .map((clip) => cellOf(clip.id, modelId))
-          .filter((cell) => cell.status === "done");
-        const failedCount = clipList.value.filter((clip) => cellOf(clip.id, modelId).status === "failed").length;
-        const timeList = doneList.map((cell) => cell.durationMs ?? 0);
+        const cellList = clipList.value.map((clip) => cellOf(clip.id, modelId));
+        const timeList = cellList.filter((cell) => cell.status === "done").map((cell) => cell.durationMs ?? 0);
         return {
           modelId,
-          displayName: displayNameFor(modelId),
-          votes: voteTally.value[modelId] ?? 0,
-          failedCount,
-          warningCount: doneList.filter((cell) => cell.warning).length,
+          displayName: displayNameFor(kind.value, modelId),
+          rejects: rejectCount[modelId] ?? 0,
+          failedCount: cellList.filter((cell) => cell.status === "failed").length,
           averageSeconds: timeList.length > 0 ? timeList.reduce((a, b) => a + b, 0) / timeList.length / 1000 : null,
-          isCurrent: modelId === settingsStore.selectedWhisperModelId,
+          isCurrent: modelId === currentModelId(kind.value),
         };
       })
-      .sort((a, b) => b.votes - a.votes),
-  );
+      .sort((a, b) => a.rejects + a.failedCount - (b.rejects + b.failedCount));
+  });
 
   function reveal() {
     isRevealed.value = true;
@@ -380,12 +468,19 @@ export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
 
   // ── 套用 ──
 
+  function isApplicable(clipId: string, modelId: string): boolean {
+    const cell = cellOf(clipId, modelId);
+    return cell.status === "done" && !!cell.text && !cell.warning && appliedModelByClip.value[clipId] !== modelId;
+  }
+
   async function applyToClip(clipId: string, modelId: string): Promise<boolean> {
     const cell = cellOf(clipId, modelId);
     const clip = clipList.value.find((item) => item.id === clipId);
     const record = historyStore.transcriptionList.find((item) => item.id === clipId);
     if (!clip || !record || cell.status !== "done" || !cell.text) return false;
-    const result = await historyStore.applyComparedRawText(record, cell.text, cell.durationMs ?? 0);
+    const result = kind.value === "stt"
+      ? await historyStore.applyComparedRawText(record, cell.text, cell.durationMs ?? 0)
+      : await historyStore.applyComparedCleanupText(record, cell.text, cell.durationMs ?? 0);
     if (!result.ok || !result.record) {
       applyErrorByClip.value = { ...applyErrorByClip.value, [clipId]: result.errorKey ?? "history.retranscribeFailed" };
       return false;
@@ -394,7 +489,7 @@ export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
     delete nextErrors[clipId];
     applyErrorByClip.value = nextErrors;
     appliedModelByClip.value = { ...appliedModelByClip.value, [clipId]: modelId };
-    if (clip.hadCleanup) {
+    if (kind.value === "stt" && clip.hadCleanup) {
       const cleanup = await historyStore.reEnhanceRecord(result.record);
       if (!cleanup.ok) {
         applyErrorByClip.value = { ...applyErrorByClip.value, [clipId]: cleanup.errorKey ?? "history.reEnhanceFailed" };
@@ -413,15 +508,14 @@ export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
     }
   }
 
-  /** 把一個模型的結果套用到全部錄音（失敗、空白、疑似幻覺的跳過）；回傳套用了幾段 */
+  /** 把一個模型的結果套用到全部紀錄（失敗、空白、有警告的跳過）；回傳套用了幾段 */
   async function applyAll(modelId: string): Promise<number> {
     if (isApplying.value) return 0;
     isApplying.value = true;
     let appliedCount = 0;
     try {
       for (const clip of clipList.value) {
-        const cell = cellOf(clip.id, modelId);
-        if (cell.status !== "done" || cell.warning || appliedModelByClip.value[clip.id] === modelId) continue;
+        if (!isApplicable(clip.id, modelId)) continue;
         if (await applyToClip(clip.id, modelId)) appliedCount += 1;
       }
     } finally {
@@ -432,48 +526,53 @@ export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
   }
 
   function countApplicable(modelId: string): number {
-    return clipList.value.filter((clip) => {
-      const cell = cellOf(clip.id, modelId);
-      return cell.status === "done" && !cell.warning && appliedModelByClip.value[clip.id] !== modelId;
-    }).length;
+    return clipList.value.filter((clip) => isApplicable(clip.id, modelId)).length;
   }
 
+  /** 潤稿模型屬於另一個服務時，先切服務（會重設成該服務的預設模型），再存模型 */
   async function setAsMyModel(modelId: string) {
-    try {
+    if (kind.value === "stt") {
       await settingsStore.saveWhisperModel(modelId as WhisperModelId);
-    } catch (err) {
-      captureError(err, { source: "stt-compare", step: "set-model" });
-      throw err;
+      return;
     }
+    const provider = getProviderIdForModel(modelId);
+    if (provider !== settingsStore.selectedLlmProviderId) {
+      await settingsStore.saveLlmProvider(provider);
+    }
+    await settingsStore.saveLlmModel(modelId as LlmModelId);
   }
 
-  function reset() {
-    stop();
+  function clearResults() {
     clipList.value = [];
     modelIdList.value = [];
     cells.value = {};
-    bestByClip.value = {};
+    blindOrderByClip.value = {};
+    rejectedByClip.value = {};
     appliedModelByClip.value = {};
     applyErrorByClip.value = {};
     isRevealed.value = false;
   }
 
+  function reset() {
+    stop();
+    clearResults();
+  }
+
   return {
     maxClipCount: MAX_COMPARE_CLIPS,
     maxModelCount: MAX_COMPARE_MODELS,
+    kind,
     clipList,
     modelIdList,
-    isHidingNames,
-    isRevealed,
+    isBlind,
     isRunning,
     isApplying,
-    customModelIdList,
-    modelOptionList,
     progress,
-    votedClipCount,
+    markedClipCount,
     summaryList,
     appliedModelByClip,
     applyErrorByClip,
+    modelOptionsFor,
     initialModelSelection,
     addCustomModel,
     removeCustomModel,
@@ -485,8 +584,8 @@ export const useForkSttCompareStore = defineStore("forkSttCompare", () => {
     cellOf,
     cardListFor,
     cardLabel,
-    isBest,
-    toggleBest,
+    isRejected,
+    toggleRejected,
     reveal,
     apply,
     applyAll,

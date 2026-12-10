@@ -15,7 +15,7 @@ personal use and is not sent back to the upstream repository.
 | Crash reports | Sentry | None: release builds refuse a Sentry DSN |
 | Updates | Releases of the upstream repository | Releases of this repository |
 | Issue links | Upstream issues | Issues of this repository |
-| History | One record at a time | Select many records (⌘-click, ⇧-click, ⇧↑↓, ⌘A), then "Compare models…": runs several speech models on the same recordings, shows the results side by side (blind by default), and changes a record only when you press "Use this" |
+| History | One record at a time | Select many records (⌘-click, ⇧-click, ⇧↑↓, ⌘A), then "Compare models…": runs several speech or cleanup models on the same records, shows the results side by side without names, and changes a record only when you press "Use this" |
 
 The fork installs next to the upstream app; both can stay installed. On its first launch the
 fork copies the upstream app's data (history, dictionary, settings) once, after the upstream app
@@ -32,31 +32,15 @@ Updates signed with the same certificate keep these permissions.
 
 ## Compare speech-to-text and cleanup models
 
-The simple way is in the app: History → select records → "Compare models…". The script below also
-compares cleanup models.
+History → select records (⌘-click, ⇧-click, ⇧↑↓, ⌘A) → "Compare models…". Choose "Speech
+models" to transcribe the saved recordings again, or "Cleanup models" to clean up the saved
+transcripts again with the current prompt and vocabulary. With two or more models the names stay
+hidden: mark the bad results, then press "Show model names". The summary puts the model with the
+fewest bad marks and failures first. Nothing changes in a record until "Use this" or "Apply to
+all". The results stay in memory only.
 
-`scripts/stt-ab/run.mjs` sends the same recordings to several models and writes a blind report:
-a HTML file that hides the model names until you press the reveal button. The cleanup requests
-come from the app's own code (`enhanceMessages.ts`, `llmProvider.ts`). The STT requests copy the
-Rust code in `fork_stt.rs` and `transcription.rs`. The models to compare are in
-`scripts/stt-ab/models.json`. Run it on the Mac, in Terminal:
-
-```sh
-cd ~/Documents/SayIt
-node scripts/stt-ab/run.mjs clips --latest 25        # copy the 25 newest recordings to ~/sayit-ab/clips
-# optional: put <clip>.txt next to each .wav, with the text you meant to type
-node scripts/stt-ab/run.mjs stt                       # shows how many paid calls it will send
-node scripts/stt-ab/run.mjs stt --yes                 # sends them; writes ~/sayit-ab/stt-report.html
-node scripts/stt-ab/run.mjs cleanup --from "<STT model from the report>" --yes
-```
-
-- Keys come from `SAYIT_KEY_<SERVICE>` environment variables, or from the app's keychain items.
-  macOS asks once for each service. Type the login password and press "Allow".
-- A call that succeeded is not sent again. A failed call is sent again on the next run.
-- `--vocab <file>` (one term per line) and `--prompt <file>` test the dictionary and a custom
-  cleanup prompt. A model entry can add `"language": "zh"` or `"thinking": "low"`.
-- The results contain your voice and text. They stay in `~/sayit-ab`, outside the repository.
-  The script refuses an output folder inside the repository.
+The older command-line script (`scripts/stt-ab`) was removed on 2026-12-10. It is in the history at
+commit 854c7ba, if a test needs reference texts or a custom prompt file.
 
 ## Sync with upstream
 

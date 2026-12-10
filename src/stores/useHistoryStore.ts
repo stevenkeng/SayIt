@@ -226,7 +226,7 @@ export function getLocalWeekStartMs(now: Date): number {
 }
 
 /** 有效轉譯語言：auto 回退到介面語言。重新辨識（原文轉換）與重新整理（#83）共用。 */
-function getEffectiveTranscriptLocale(
+export function getEffectiveTranscriptLocale(
   settingsStore: ReturnType<typeof useSettingsStore>,
 ): string {
   const transcriptionLocale = settingsStore.selectedTranscriptionLocale;
@@ -838,6 +838,47 @@ export const useHistoryStore = defineStore("history", () => {
   }
 
   /**
+   * Fork：比較潤稿模型後「使用這個」：把另一個模型的整理結果寫成這筆的整理結果。
+   * 與重新整理相同：樂觀鎖（原文已被改就不覆寫）。
+   */
+  async function applyComparedCleanupText(
+    record: TranscriptionRecord,
+    processedText: string,
+    enhancementDurationMs: number,
+  ): Promise<HistoryRetryResult> {
+    if (record.isEditMode || !processedText.trim()) {
+      return { ok: false, errorKey: "history.reEnhanceFailed" };
+    }
+    if (!acquireRetryLock(record.id, "enhance")) {
+      return { ok: false, errorKey: "history.reEnhanceFailed" };
+    }
+    try {
+      const res = await getDatabase().execute(UPDATE_ON_REENHANCE_SQL, [
+        processedText,
+        enhancementDurationMs,
+        record.id,
+        record.rawText,
+      ]);
+      if (!res?.rowsAffected) {
+        return { ok: false, errorKey: "history.reEnhanceFailed" };
+      }
+      notifyHistoryChanged();
+      const updated = applyLocalRecordUpdate(record.id, {
+        processedText,
+        wasEnhanced: true,
+        enhancementDurationMs,
+      });
+      void refreshTrayRecent();
+      return { ok: true, record: updated };
+    } catch (err) {
+      captureError(err, { source: "history", step: "apply-compared-cleanup" });
+      return { ok: false, errorKey: "history.reEnhanceFailed" };
+    } finally {
+      releaseRetryLock();
+    }
+  }
+
+  /**
    * 歷史紀錄「重新整理」：用既有原文重跑 AI 校對，套用與即時流程相同的長度爆炸防護。
    * 成功則寫入 processed_text 並標記 was_enhanced。只更新該筆，不貼上、不碰 HUD 狀態機。
    */
@@ -1015,6 +1056,9 @@ export const useHistoryStore = defineStore("history", () => {
     retranscribeRecord,
     reEnhanceRecord,
     applyComparedRawText,
+    recordWhisperUsage,
+    applyComparedCleanupText,
+    recordChatUsage,
     refreshTrayRecent,
     startTrayRecentSync,
   };

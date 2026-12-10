@@ -1,11 +1,12 @@
 <script setup lang="ts">
-// Fork：比較模型的結果。每段錄音一列卡片；投「最好」、揭曉名稱、套用。
-import { computed, onBeforeUnmount, ref } from "vue";
+// Fork：比較模型的結果。每段錄音一列卡片；標出「不好」的、揭曉名稱、套用。
+import { onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, Check, Loader2, Pause, Play, RefreshCw, ThumbsUp } from "lucide-vue-next";
-import { useForkSttCompareStore, type CompareClip } from "../../stores/useForkSttCompareStore";
-import type { CompareCard } from "../../lib/forkSttCompare";
+import { AlertTriangle, Check, Loader2, Pause, Play, RefreshCw, ThumbsDown } from "lucide-vue-next";
+import { useForkModelCompareStore, type CompareClip } from "../../stores/useForkModelCompareStore";
+import type { CompareCard, CompareWarning } from "../../lib/forkModelCompare";
+import { extractErrorMessage } from "../../lib/errorUtils";
 import { useFeedbackMessage } from "../../composables/useFeedbackMessage";
 import { formatDuration } from "../../lib/formatUtils";
 import { captureError } from "../../lib/sentry";
@@ -29,10 +30,9 @@ const emit = defineEmits<{
 }>();
 
 const { t, locale } = useI18n();
-const store = useForkSttCompareStore();
+const store = useForkModelCompareStore();
 const feedback = useFeedbackMessage();
 
-const isBlind = computed(() => store.isHidingNames && !store.isRevealed);
 const applyAllTarget = ref<{ modelId: string; displayName: string; count: number } | null>(null);
 
 // ── 播放：同時只有一段 ──
@@ -88,6 +88,12 @@ function formatSeconds(ms: number | undefined): string {
   return t("forkCompare.seconds", { seconds: ((ms ?? 0) / 1000).toFixed(1) });
 }
 
+const WARNING_TEXT_KEY: Record<CompareWarning, string> = {
+  empty: "forkCompare.warningEmpty",
+  hallucination: "forkCompare.warningHallucination",
+  changedMeaning: "forkCompare.warningChangedMeaning",
+};
+
 function isApplied(clipId: string, card: CompareCard): boolean {
   const applied = store.appliedModelByClip[clipId];
   return !!applied && card.modelIdList.includes(applied);
@@ -99,8 +105,9 @@ async function handleSetAsMine(modelId: string, displayName: string) {
   try {
     await store.setAsMyModel(modelId);
     feedback.show("success", t("forkCompare.setAsMineDone", { name: displayName }));
-  } catch {
-    // 錯誤已在 store 回報
+  } catch (err) {
+    captureError(err, { source: "stt-compare", step: "set-model" });
+    feedback.show("error", extractErrorMessage(err));
   }
 }
 
@@ -120,7 +127,7 @@ async function confirmApplyAll() {
 <template>
   <DialogHeader>
     <DialogTitle>{{ t("forkCompare.resultsTitle") }}</DialogTitle>
-    <DialogDescription>{{ t("forkCompare.hint") }}</DialogDescription>
+    <DialogDescription>{{ t(store.kind === "stt" ? "forkCompare.hint" : "forkCompare.hintCleanup") }}</DialogDescription>
   </DialogHeader>
 
   <div class="flex items-center gap-3 text-sm">
@@ -142,6 +149,7 @@ async function confirmApplyAll() {
     >
       <div class="flex items-center gap-2">
         <Button
+          v-if="clip.audioFilePath"
           size="icon"
           variant="secondary"
           class="h-7 w-7 rounded-full"
@@ -152,7 +160,7 @@ async function confirmApplyAll() {
           <Play v-else class="h-3.5 w-3.5" />
         </Button>
         <span class="text-sm font-medium tabular-nums">{{ formatClipTime(clip.timestamp) }}</span>
-        <span class="text-xs text-muted-foreground tabular-nums">{{ formatDuration(clip.durationMs) }}</span>
+        <span v-if="clip.durationMs > 0" class="text-xs text-muted-foreground tabular-nums">{{ formatDuration(clip.durationMs) }}</span>
       </div>
       <p v-if="clip.savedRawText" class="text-xs text-muted-foreground">
         {{ t("forkCompare.savedText") }}：{{ clip.savedRawText }}
@@ -163,17 +171,17 @@ async function confirmApplyAll() {
           v-for="card in store.cardListFor(clip.id)"
           :key="card.modelIdList.join('|')"
           class="flex flex-col gap-1.5 rounded-md border p-2.5"
-          :class="store.isBest(clip.id, card) ? 'border-primary bg-primary/5' : 'border-border'"
+          :class="store.isRejected(clip.id, card) ? 'border-destructive/40 bg-destructive/5' : 'border-border'"
           data-testid="fork-compare-card"
         >
           <div class="flex items-center gap-2 text-xs">
             <span class="font-semibold">{{ store.cardLabel(clip.id, card) }}</span>
-            <span v-if="!isBlind && card.cell.status === 'done'" class="text-muted-foreground tabular-nums">
+            <span v-if="!store.isBlind && card.cell.status === 'done'" class="text-muted-foreground tabular-nums">
               {{ formatSeconds(card.cell.durationMs) }}
             </span>
             <Badge v-if="card.cell.warning" variant="outline" class="gap-1">
               <AlertTriangle class="h-3 w-3" />
-              {{ card.cell.warning === "empty" ? t("forkCompare.warningEmpty") : t("forkCompare.warningHallucination") }}
+              {{ t(WARNING_TEXT_KEY[card.cell.warning]) }}
             </Badge>
             <Badge v-if="isApplied(clip.id, card)" variant="secondary" class="gap-1">
               <Check class="h-3 w-3" />
@@ -199,19 +207,25 @@ async function confirmApplyAll() {
               {{ t("forkCompare.retry") }}
             </Button>
           </div>
-          <p v-else class="whitespace-pre-wrap text-sm select-text">{{ card.cell.text }}</p>
+          <p
+            v-else
+            class="whitespace-pre-wrap text-sm select-text"
+            :class="{ 'text-muted-foreground line-through decoration-destructive/40': store.isRejected(clip.id, card) }"
+          >
+            {{ card.cell.text }}
+          </p>
 
           <div v-if="card.cell.status === 'done' && card.cell.text" class="flex gap-1.5">
             <Button
               size="sm"
-              :variant="store.isBest(clip.id, card) ? 'default' : 'outline'"
+              :variant="store.isRejected(clip.id, card) ? 'destructive' : 'outline'"
               class="h-7 gap-1 px-2 text-xs"
-              :aria-pressed="store.isBest(clip.id, card)"
-              data-testid="fork-compare-best"
-              @click="store.toggleBest(clip.id, card)"
+              :aria-pressed="store.isRejected(clip.id, card)"
+              data-testid="fork-compare-reject"
+              @click="store.toggleRejected(clip.id, card)"
             >
-              <ThumbsUp class="h-3 w-3" />
-              {{ t("forkCompare.best") }}
+              <ThumbsDown class="h-3 w-3" />
+              {{ t("forkCompare.reject") }}
             </Button>
             <Button
               size="sm"
@@ -233,40 +247,44 @@ async function confirmApplyAll() {
 
   <div class="space-y-2 border-t border-border pt-3" data-testid="fork-compare-summary">
     <div class="flex items-center gap-3 text-sm">
-      <span class="text-muted-foreground">{{ t("forkCompare.votes", { voted: store.votedClipCount, total: store.clipList.length }) }}</span>
+      <span class="text-muted-foreground">{{ t("forkCompare.marked", { marked: store.markedClipCount, total: store.clipList.length }) }}</span>
       <span class="flex-1" />
-      <Button v-if="isBlind" size="sm" data-testid="fork-compare-reveal" @click="store.reveal()">
+      <Button v-if="store.isBlind" size="sm" data-testid="fork-compare-reveal" @click="store.reveal()">
         {{ t("forkCompare.reveal") }}
       </Button>
       <Button v-else size="sm" variant="outline" @click="emit('close')">{{ t("forkCompare.close") }}</Button>
     </div>
-    <div v-if="!isBlind" class="max-h-48 space-y-1 overflow-y-auto">
+    <div v-if="!store.isBlind" class="max-h-48 space-y-1 overflow-y-auto">
       <div
         v-for="row in store.summaryList"
         :key="row.modelId"
-        class="flex items-center gap-3 rounded-md px-2 py-1 text-sm hover:bg-accent"
+        class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1 text-sm hover:bg-accent"
       >
-        <span class="min-w-0 flex-1 truncate font-medium">{{ row.displayName }}</span>
+        <span class="min-w-0 basis-full truncate font-medium sm:basis-0 sm:flex-1">{{ row.displayName }}</span>
         <Badge v-if="row.isCurrent" variant="secondary">{{ t("forkCompare.current") }}</Badge>
-        <span class="w-14 text-right tabular-nums">{{ t("forkCompare.summaryVotes", { votes: row.votes }) }}</span>
-        <span class="w-24 text-right text-xs text-muted-foreground tabular-nums">
+        <span class="whitespace-nowrap tabular-nums sm:w-20 sm:text-right" :class="row.rejects > 0 ? 'text-destructive' : ''">
+          {{ t("forkCompare.summaryRejects", { count: row.rejects }) }}
+        </span>
+        <span class="whitespace-nowrap text-xs text-muted-foreground tabular-nums sm:w-24 sm:text-right">
           {{ row.averageSeconds === null ? "" : t("forkCompare.summaryAverage", { seconds: row.averageSeconds.toFixed(1) }) }}
         </span>
-        <span class="w-14 text-right text-xs tabular-nums" :class="row.failedCount > 0 ? 'text-destructive' : 'text-muted-foreground'">
+        <span class="whitespace-nowrap text-xs text-destructive tabular-nums sm:w-14 sm:text-right">
           {{ row.failedCount > 0 ? t("forkCompare.summaryFailed", { count: row.failedCount }) : "" }}
         </span>
-        <Button size="sm" variant="outline" class="h-7 px-2 text-xs" :disabled="row.isCurrent" @click="handleSetAsMine(row.modelId, row.displayName)">
-          {{ t("forkCompare.setAsMine") }}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          class="h-7 px-2 text-xs"
-          :disabled="store.isRunning || store.isApplying || store.countApplicable(row.modelId) === 0"
-          @click="askApplyAll(row.modelId, row.displayName)"
-        >
-          {{ t("forkCompare.applyAll") }}
-        </Button>
+        <span class="flex flex-1 justify-end gap-1 sm:flex-none">
+          <Button size="sm" variant="outline" class="h-7 px-2 text-xs" :disabled="row.isCurrent" @click="handleSetAsMine(row.modelId, row.displayName)">
+            {{ t("forkCompare.setAsMine") }}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            class="h-7 px-2 text-xs"
+            :disabled="store.isRunning || store.isApplying || store.countApplicable(row.modelId) === 0"
+            @click="askApplyAll(row.modelId, row.displayName)"
+          >
+            {{ t("forkCompare.applyAll") }}
+          </Button>
+        </span>
       </div>
     </div>
   </div>
@@ -277,7 +295,9 @@ async function confirmApplyAll() {
         <AlertDialogTitle>
           {{ t("forkCompare.applyAllTitle", { name: applyAllTarget?.displayName ?? "", count: applyAllTarget?.count ?? 0 }) }}
         </AlertDialogTitle>
-        <AlertDialogDescription>{{ t("forkCompare.applyAllDescription") }}</AlertDialogDescription>
+        <AlertDialogDescription>
+          {{ t(store.kind === "stt" ? "forkCompare.applyAllDescription" : "forkCompare.applyAllDescriptionCleanup") }}
+        </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
         <AlertDialogCancel>{{ t("forkCompare.cancel") }}</AlertDialogCancel>
