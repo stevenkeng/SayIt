@@ -8,9 +8,8 @@ import {
   getProviderTimeout,
   getDefaultMaxTokens,
   type LlmChatRequest,
-  type RequestThinkingLevel,
-  type ThinkingLevel,
 } from "./llmProvider";
+import type { RequestThinkingLevel, ThinkingLevel } from "./thinking";
 import { getMinimalPromptForLocale, type PromptLocale } from "../i18n/prompts";
 import { buildEnhanceMessages, stripTranscriptTags } from "./enhanceMessages";
 

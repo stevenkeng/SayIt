@@ -1,14 +1,10 @@
 import type { LlmProviderId } from "./modelRegistry";
 import { findLlmModelConfig, getApiModelName } from "./modelRegistry";
-import { getClaudeThinkingRule, type RequestThinkingLevel } from "./thinking";
-
-export {
-  THINKING_LEVEL_LIST,
+import {
+  applyOpenRouterReasoning,
+  claudeEffort,
   getClaudeThinkingRule,
-  isThinkingLevel,
-  type ClaudeThinkingRule,
   type RequestThinkingLevel,
-  type ThinkingLevel,
 } from "./thinking";
 
 // ── Provider 設定 ─────────────────────────────────────────
@@ -84,7 +80,9 @@ export function getProviderTimeout(
   modelId?: string,
   thinking: RequestThinkingLevel = "off",
 ): number {
-  if (thinking !== "off" || (modelId && SLOW_MODEL_PATTERN.test(modelId))) {
+  // 思考強度只有 Anthropic 與 OpenRouter 會用到
+  const usesThinking = thinking !== "off" && (providerId === "anthropic" || providerId === "openrouter");
+  if (usesThinking || (modelId && SLOW_MODEL_PATTERN.test(modelId))) {
     return Math.max(PROVIDER_TIMEOUT_MS[providerId], SLOW_MODEL_TIMEOUT_MS);
   }
   return PROVIDER_TIMEOUT_MS[providerId];
@@ -122,10 +120,6 @@ export interface LlmChatRequest {
 }
 
 /** Claude 不收 "minimal"；關閉時用在不能關的模型上，取最低的 "low" */
-function claudeEffort(thinking: RequestThinkingLevel): "low" | "medium" | "high" {
-  return thinking === "off" || thinking === "minimal" ? "low" : thinking;
-}
-
 export interface LlmUsageData {
   promptTokens: number;
   completionTokens: number;
@@ -182,7 +176,7 @@ function buildOpenAiCompatibleFetchParams(
   if (providerId === "openai") {
     body.reasoning_effort = "none";
   } else if (providerId === "openrouter") {
-    isThinking = applyOpenRouterReasoning(body, request);
+    isThinking = applyOpenRouterReasoning(body, request.model, request.thinking, request.temperature);
   } else if (request.temperature !== undefined) {
     body.temperature = request.temperature;
   }
@@ -303,55 +297,6 @@ function buildAnthropicFetchParams(
 
 /** 一定會思考的模型：max_tokens 至少要這麼多（思考與回答共用額度） */
 const MIN_MAX_TOKENS_WITH_THINKING = 4096;
-
-/**
- * OpenRouter 的統一 reasoning 欄位（文件：openrouter.ai/docs/use-cases/reasoning-tokens）。
- * - Claude：不收 temperature 也不收 effort "none"；關閉用 {enabled: false}。
- *   Sonnet 5.5 在 OpenRouter 上標為強制思考，和 Opus 5.5 一樣關不掉，用最低強度。
- * - 其他模型：effort "none" 關閉；強制思考的模型會拒絕 "none"，enhancer 收到 400 時改送 "minimal"。
- *   不支援的強度由 OpenRouter 換成最接近的一級。
- * 回傳是否會思考（要放寬 max_tokens）。
- */
-function applyOpenRouterReasoning(body: Record<string, unknown>, request: LlmChatRequest): boolean {
-  const thinking = request.thinking ?? "off";
-  const slug = getApiModelName(request.model);
-  const isClaude = slug.startsWith("anthropic/claude-");
-  const rule = isClaude ? getClaudeThinkingRule(slug) : null;
-
-  if (rule === "alwaysOn" || rule === "betweenTools") {
-    body.reasoning = { effort: claudeEffort(thinking), exclude: true };
-    return true;
-  }
-  if (rule === "alwaysOff") {
-    body.reasoning = { enabled: false };
-    return false;
-  }
-  if (rule === "optional") {
-    if (thinking === "off" || thinking === "minimal") {
-      body.reasoning = { enabled: false };
-      return false;
-    }
-    body.reasoning = { effort: thinking, exclude: true };
-    return true;
-  }
-
-  // Claude 4.x 等：維持原作者的行為（送 temperature）
-  if (request.temperature !== undefined) body.temperature = request.temperature;
-  if (isClaude) {
-    if (thinking === "off" || thinking === "minimal") {
-      body.reasoning = { enabled: false };
-      return false;
-    }
-    body.reasoning = { effort: thinking, exclude: true };
-    return true;
-  }
-  if (thinking === "off") {
-    body.reasoning = { effort: "none" };
-    return false;
-  }
-  body.reasoning = { effort: thinking, exclude: true };
-  return true;
-}
 
 function buildGeminiFetchParams(
   baseUrl: string,

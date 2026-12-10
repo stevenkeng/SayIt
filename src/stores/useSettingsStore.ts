@@ -254,7 +254,8 @@ export const useSettingsStore = defineStore("settings", () => {
   const llmThinkingLevel = ref<ThinkingLevel>("off");
   /**
    * 目前的整理模型能不能調思考：unavailable＝這個服務不看這個設定（Groq／OpenAI／Gemini）；
-   * fixedOn＝一定會思考（Opus 5.5；OpenRouter 上的 Sonnet 5.5）；fixedOff＝一律關閉（Haiku 5.x）
+   * fixedOn＝一定會思考（Opus 5.5；OpenRouter 上的 Sonnet 5.5）；fixedOff＝一律關閉（Haiku 5.x）。
+   * Anthropic 直連的舊模型（Haiku 4.5）請求不帶思考參數，所以也是 unavailable
    */
   const llmThinkingSupport = computed<"adjustable" | "fixedOn" | "fixedOff" | "unavailable">(() => {
     const provider = selectedLlmProviderId.value;
@@ -263,6 +264,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (rule === "alwaysOn") return "fixedOn";
     if (rule === "alwaysOff") return "fixedOff";
     if (rule === "betweenTools" && provider === "openrouter") return "fixedOn";
+    if (rule === null && provider === "anthropic") return "unavailable";
     return "adjustable";
   });
   const customTriggerKeyDomCode = ref<string>("");

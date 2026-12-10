@@ -16,13 +16,12 @@ import {
 } from "../../src/lib/modelRegistry";
 import {
   buildFetchParams,
-  getClaudeThinkingRule,
   getProviderIdForModel,
   getProviderTimeout,
   parseProviderResponse,
   type LlmChatRequest,
-  type RequestThinkingLevel,
 } from "../../src/lib/llmProvider";
+import { getClaudeThinkingRule, type RequestThinkingLevel } from "../../src/lib/thinking";
 
 const KEY = "fake-key-for-tests";
 
@@ -98,7 +97,7 @@ describe("fork：模型清單", () => {
 });
 
 describe("fork：Deepgram 語言代碼", () => {
-  it("自動偵測回 null，繁簡分開，粵語用 zh-HK", () => {
+  it("自動偵測改用介面語言，繁簡分開，粵語用 zh-HK", () => {
     // 自動偵測不交給 Deepgram（會把國語判成日文、回傳空白），改用介面語言
     expect(getDeepgramLanguageCode("auto", "zh-TW")).toBe("zh-TW");
     expect(getDeepgramLanguageCode("auto", "en")).toBe("en");
@@ -220,16 +219,17 @@ describe("fork：Claude Sonnet／Opus 5.5 直連請求", () => {
     expect(getProviderTimeout("groq")).toBe(15_000);
   });
 
-  it("開啟思考時一律等 60 秒", () => {
+  it("Anthropic 與 OpenRouter 開啟思考時等 60 秒；其他服務不看思考設定", () => {
     expect(getProviderTimeout("openrouter", "openrouter:google/gemini-3.5-flash-lite", "low")).toBe(60_000);
     expect(getProviderTimeout("openrouter", "openrouter:google/gemini-3.5-flash-lite", "minimal")).toBe(60_000);
     expect(getProviderTimeout("openrouter", "openrouter:google/gemini-3.5-flash-lite", "off")).toBe(30_000);
+    expect(getProviderTimeout("groq", "qwen/qwen3.8-27b", "high")).toBe(15_000);
   });
 });
 
 describe("fork：OpenRouter 文字整理請求", () => {
   it("URL、Bearer 金鑰、模型名去掉前綴", () => {
-    const { url, init } = buildFetchParams("openrouter", request("openrouter:google/gemini-3.5-flash-lite"), KEY);
+    const { url, init } = buildFetchParams("openrouter", thinkingRequest("openrouter:google/gemini-3.5-flash-lite", "off"), KEY);
     expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${KEY}`);
     const body = bodyOf(init);
@@ -237,6 +237,12 @@ describe("fork：OpenRouter 文字整理請求", () => {
     expect(body.temperature).toBe(0.1);
     expect(body.reasoning).toEqual({ effort: "none" });
     expect(body.max_tokens).toBe(2048);
+  });
+
+  it("沒給思考強度的呼叫（學詞分析）不送 reasoning：強制思考的模型才不會回 400", () => {
+    const body = bodyOf(buildFetchParams("openrouter", request("openrouter:google/gemini-3.5-flash-lite"), KEY).init);
+    expect(body.reasoning).toBeUndefined();
+    expect(body.temperature).toBe(0.1);
   });
 
   it("其他模型開啟思考：effort 照設定、不回推理文字、max_tokens 至少 4096", () => {
