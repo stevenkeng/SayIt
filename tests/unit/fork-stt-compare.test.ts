@@ -63,13 +63,32 @@ function transcriptionResult(rawText: string) {
   };
 }
 
+// Node 26 有自己的 localStorage（沒給檔案時是 undefined），會蓋掉 jsdom 的；測試自備一份
+function memoryStorage(): Storage {
+  const data = new Map<string, string>();
+  return {
+    get length() {
+      return data.size;
+    },
+    clear: () => data.clear(),
+    getItem: (key: string) => data.get(key) ?? null,
+    key: (index: number) => [...data.keys()][index] ?? null,
+    removeItem: (key: string) => {
+      data.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      data.set(key, String(value));
+    },
+  };
+}
+
 const QWEN = "openrouter:qwen/qwen3-asr-1.7b";
 const NOVA = "deepgram:nova-3";
 const WHISPER = "whisper-large-v3";
 
 beforeEach(() => {
   setActivePinia(createPinia());
-  localStorage.clear();
+  vi.stubGlobal("localStorage", memoryStorage());
   invokeMock.mockReset();
   settingsState = reactive({
     selectedWhisperModelId: WHISPER,
