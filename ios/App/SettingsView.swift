@@ -40,11 +40,13 @@ struct SettingsView: View {
 
 struct TranscriptionSettingsView: View {
     @ObservedObject var model: AppModel
+    var back = "設定"
     @State private var apiKey = ""
     @State private var provider = EnhancementProvider.groq
     @State private var confirmsDelete = false
+    @AppStorage(RecordPreferences.forceTraditionalChineseKey, store: UserDefaults(suiteName: RecordPreferences.group)) private var forcesTraditionalChinese = false
     var body: some View {
-        AppPage(title: "轉錄與整理") {
+        AppPage(title: "轉錄與整理", back: back) {
             Label("金鑰", systemImage: "key").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppStyle.secondary)
             AppPanel {
                 AppRow(title: "金鑰", subtitle: "Groq、OpenAI、Anthropic、Gemini 跟著 iCloud 鑰匙圈")
@@ -65,6 +67,12 @@ struct TranscriptionSettingsView: View {
                 Label("Mac 選了 \(settings.provider.displayName)，但沒有它的金鑰——AI 整理會先跳過", systemImage: "exclamationmark.circle")
                     .font(.system(size: 14)).padding(14).foregroundStyle(AppStyle.warning).background(AppStyle.warningBackground, in: RoundedRectangle(cornerRadius: 16))
             }
+            Label("這支 iPhone", systemImage: "iphone").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppStyle.secondary)
+            AppPanel {
+                Toggle(isOn: $forcesTraditionalChinese) {
+                    AppRow(title: "固定輸出繁體中文", subtitle: "轉出的中文一律用繁體（台灣用字），沒有 Mac 也能用。說日文時，部分漢字也會被轉成繁體。")
+                }.padding(.trailing, 16).tint(AppStyle.ink)
+            }
             Label("從 Mac 帶入", systemImage: "laptopcomputer").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppStyle.secondary)
             AppPanel {
                 if let settings = model.snapshot {
@@ -76,7 +84,7 @@ struct TranscriptionSettingsView: View {
                             Text(settings.systemPrompt).textSelection(.enabled).font(.system(size: 16)).padding(16).background(AppStyle.card, in: RoundedRectangle(cornerRadius: 18))
                         }
                     } label: { AppRow(title: "整理指示", subtitle: "點開看全文（\(settings.systemPrompt.count) 字）", chevron: true) }
-                    AppRow(title: "輸出語言", subtitle: settings.transcriptLocale)
+                    AppRow(title: "輸出語言", subtitle: settings.transcriptLocale + (forcesTraditionalChinese ? "（漢字字形採用 iPhone 設定：繁體）" : ""))
                     AppRow(title: "短文字門檻", subtitle: "未滿 \(settings.threshold) 字不整理")
                     AppRow(title: "更新", subtitle: KeyboardOnboarding.localTime(settings.updatedAt))
                     if !model.syncError.isEmpty { AppRow(title: "讀取問題", subtitle: model.syncError) }
@@ -127,9 +135,19 @@ struct PrivacySettingsView: View {
                 AppRow(title: "錄音 → Groq 轉文字", subtitle: "按「停止」或錄滿 10 分鐘時傳送。離開鍵盤會保留錄音，回來可重送；取消會丟棄。")
                 consentRow(agreed: model.consent, enhancement: false)
                 Divider()
-                AppRow(title: "文字 → AI 整理", subtitle: model.snapshot.map { "\($0.provider.displayName) · \($0.model)，跟著 Mac 設定" } ?? "跟著 Mac 設定；還沒收到時只轉文字")
-                consentRow(agreed: model.enhancementConsent, enhancement: true)
-                Text("Mac 換了整理服務時，iPhone 會在下次錄音前重新詢問。已送出的錄音與文字無法收回。未完成的錄音會保存在手機，成功交付文字或按「放棄」後才刪除。")
+                if let settings = model.snapshot {
+                    AppRow(title: "文字 → AI 整理", subtitle: "\(settings.provider.displayName) · \(settings.model)，跟著 Mac 設定")
+                    consentRow(agreed: model.enhancementConsent, enhancement: true)
+                } else {
+                    NavigationLink { TranscriptionSettingsView(model: model, back: "隱私") } label: {
+                        AppRow(title: "文字 → AI 整理", subtitle: "目前不會傳送文字給 AI 整理。點此查看 Mac 設定同步狀態，取得整理服務設定後就能同意傳送文字。", chevron: true)
+                    }
+                }
+                if !model.enhancementConsent && model.hasAnyEnhancementConsent {
+                    Button("撤回所有整理同意") { withdrawEnhancement = true; confirmsWithdrawal = true }
+                        .font(.system(size: 14, weight: .semibold)).frame(minHeight: 44).padding(.horizontal, 16)
+                }
+                Text("第一次用到某個整理服務時會先詢問，同意過的服務之後不再重問。撤回會清除所有整理服務的同意。已送出的錄音與文字無法收回。未完成的錄音會保存在手機，成功交付文字或按「放棄」後才刪除。")
                     .font(.system(size: 13.5)).foregroundStyle(AppStyle.secondary).padding(16)
             }
             Label("本機保存", systemImage: "lock").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppStyle.secondary)
@@ -147,6 +165,7 @@ struct PrivacySettingsView: View {
             Text("已標記不納入 iCloud 備份。沒打開時不保證準時刪除；使用鍵盤或開啟 App 時清理。關閉保存不會刪除既有記錄。").font(.system(size: 13.5)).foregroundStyle(AppStyle.secondary)
             AppPanel { Link(destination: AppStyle.privacyURL) { AppRow(title: "隱私政策", icon: "arrow.up.right", chevron: true) } }
         }
+        .onAppear { model.refresh() } // 鍵盤剛在主 App 內寫入同意時，進頁就重讀
         .confirmationDialog("刪除全部記錄？只刪本次列舉到的記錄，無法復原。", isPresented: $confirmsDelete, titleVisibility: .visible) {
             Button("刪除全部記錄", role: .destructive, action: model.deleteAll)
         }
@@ -163,7 +182,6 @@ struct PrivacySettingsView: View {
                 if agreed { withdrawEnhancement = enhancement; confirmsWithdrawal = true }
                 else { model.setConsent(true, enhancement: enhancement) }
             }.font(.system(size: 14, weight: .semibold)).frame(minHeight: 44)
-                .disabled(enhancement && model.snapshot == nil)
         }.padding(.horizontal, 16)
     }
 }

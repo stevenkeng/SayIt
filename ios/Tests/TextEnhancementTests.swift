@@ -77,6 +77,45 @@ final class TextEnhancementTests: XCTestCase {
         }
     }
 
+    // 每家服務各記一筆：Mac 切到別家再切回來，不用重新同意。
+    func testConsentRemembersEachProviderAcrossSwitches() async {
+        var value: String? = IosSyncedSettings.recordingConsent(nil, provider: .openai, agreed: true)
+        value = IosSyncedSettings.recordingConsent(value, provider: .groq, agreed: true)
+        XCTAssertFalse(IosSyncedSettings.needsEnhancementConsent(provider: .openai, value: value))
+        XCTAssertFalse(IosSyncedSettings.needsEnhancementConsent(provider: .groq, value: value))
+        XCTAssertTrue(IosSyncedSettings.needsEnhancementConsent(provider: .gemini, value: value))
+        value = IosSyncedSettings.recordingConsent(value, provider: .gemini, agreed: false)
+        XCTAssertFalse(IosSyncedSettings.needsEnhancementConsent(provider: .gemini, value: value))
+        XCTAssertEqual(IosSyncedSettings.hasAgreed(provider: .openai, value: value), true)
+        XCTAssertEqual(IosSyncedSettings.hasAgreed(provider: .gemini, value: value), false)
+        // 同一家改答案只留最新一筆；舊版單筆格式照讀。
+        value = IosSyncedSettings.recordingConsent(value, provider: .openai, agreed: false)
+        XCTAssertEqual(IosSyncedSettings.hasAgreed(provider: .openai, value: value), false)
+        XCTAssertEqual(value?.components(separatedBy: ",").filter { $0.hasSuffix("openai") }.count, 1)
+        XCTAssertEqual(IosSyncedSettings.hasAgreed(provider: .anthropic, value: "anthropic"), true)
+        XCTAssertNil(IosSyncedSettings.hasAgreed(provider: .anthropic, value: "agreed"))
+        let reagreed = IosSyncedSettings.recordingConsent("declined:openai,groq", provider: .openai, agreed: true)
+        XCTAssertEqual(IosSyncedSettings.hasAgreed(provider: .openai, value: reagreed), true)
+        XCTAssertEqual(IosSyncedSettings.hasAgreed(provider: .groq, value: reagreed), true)
+        XCTAssertFalse(reagreed.contains("declined:openai"))
+        for odd in ["", ",", ",,", "openai_x", "declined:", "xopenai"] { XCTAssertNil(IosSyncedSettings.hasAgreed(provider: .openai, value: odd), odd) }
+        XCTAssertEqual(IosSyncedSettings.hasAgreed(provider: .openai, value: ",groq,,openai,"), true)
+        for conflict in ["openai,declined:openai", "declined:openai,openai"] {
+            XCTAssertEqual(IosSyncedSettings.hasAgreed(provider: .openai, value: conflict), false, conflict)
+            let blocked = await TextEnhancement.process(raw: "原文", snapshot: .success(snapshot(.openai)), read: { $0 == .enhanceConsent ? conflict : "k" }, isCurrent: { true }, hasFullAccess: { true }, send: { _ in XCTFail("拒絕優先，不得送出"); return (Data(), 200) })
+            XCTAssertEqual(blocked.reason, "已選擇只轉文字")
+        }
+
+        let both = IosSyncedSettings.recordingConsent(IosSyncedSettings.recordingConsent(nil, provider: .openai, agreed: true), provider: .groq, agreed: false)
+        var sent = 0
+        let agreed = await TextEnhancement.process(raw: "原文", snapshot: .success(snapshot(.openai)), read: { $0 == .enhanceConsent ? both : "k" }, isCurrent: { true }, hasFullAccess: { true }, send: { _ in sent += 1; return (try! JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": "整理"]]]]), 200) })
+        XCTAssertNil(agreed.reason); XCTAssertEqual(sent, 1)
+        let declined = await TextEnhancement.process(raw: "原文", snapshot: .success(snapshot(.groq)), read: { $0 == .enhanceConsent ? both : "k" }, isCurrent: { true }, hasFullAccess: { true }, send: { _ in sent += 1; return (Data(), 200) })
+        XCTAssertEqual(declined.reason, "已選擇只轉文字"); XCTAssertEqual(sent, 1)
+        let missing = await TextEnhancement.process(raw: "原文", snapshot: .success(snapshot(.gemini)), read: { $0 == .enhanceConsent ? both : "k" }, isCurrent: { true }, hasFullAccess: { true }, send: { _ in sent += 1; return (Data(), 200) })
+        XCTAssertEqual(missing.reason, "整理同意未提供或已撤回"); XCTAssertEqual(sent, 1)
+    }
+
     func testInitialAndRetryMultipartUseFrozenOptionsAndDefaults() async throws {
         var recording = recordingSession(); let id = UUID()
         recording.begin(id: id); recording.started(id: id)
@@ -246,6 +285,47 @@ final class TextEnhancementTests: XCTestCase {
         XCTAssertEqual(result.text, "整理")
         let failed = await TextEnhancement.process(raw: "原文", snapshot: .success(snapshot(locale: "zh-TW")), read: read, isCurrent: { true }, hasFullAccess: { true }, convert: { _ in throw GroqTranscription.Failure(message: "繁中轉換失敗") })
         XCTAssertEqual(failed, .init(text: "原文", reason: "繁中轉換失敗"))
+    }
+
+    // #97：iPhone「固定輸出繁體中文」。沒有 Mac 設定、讀取失敗、Mac 選其他語言時都要轉。
+    func testForceTraditionalConvertsWithoutSnapshotOnReadFailureAndOverOtherLocales() async throws {
+        let convert: @MainActor (String) async throws -> String = { $0 == "原简体" ? "原繁體" : "結果繁體" }
+        let neverRead: (SharedKeychain.Account) throws -> String? = { _ in XCTFail("早退不可讀金鑰"); return nil }
+        let missing = await TextEnhancement.process(raw: "原简体", snapshot: .success(nil), forceTraditional: true, read: neverRead, isCurrent: { true }, hasFullAccess: { true }, convert: convert)
+        XCTAssertEqual(missing, .init(text: "原繁體", reason: "尚未收到 Mac 設定"))
+        let unreadable = await TextEnhancement.process(raw: "原简体", snapshot: .failure(SharedKeychain.Failure(status: -1)), forceTraditional: true, read: neverRead, isCurrent: { true }, hasFullAccess: { true }, convert: convert)
+        XCTAssertEqual(unreadable, .init(text: "原繁體", reason: "無法讀取 Mac 設定"))
+        let failing = await TextEnhancement.process(raw: "原简体", snapshot: .success(nil), forceTraditional: true, read: neverRead, isCurrent: { true }, hasFullAccess: { true }, convert: { _ in throw GroqTranscription.Failure(message: "繁中轉換失敗") })
+        XCTAssertEqual(failing, .init(text: "原简体", reason: "繁中轉換失敗"))
+        for locale in ["en", "zh-CN", "ja"] {
+            var converted: [String] = []
+            let result = await TextEnhancement.process(raw: "原简体", snapshot: .success(snapshot(locale: locale)), forceTraditional: true, read: read, isCurrent: { true }, hasFullAccess: { true }, convert: { converted.append($0); return try await convert($0) }, send: { request in
+                XCTAssertTrue(String(decoding: request.httpBody!, as: UTF8.self).contains("原繁體"))
+                return (self.response("结果"), 200)
+            })
+            XCTAssertEqual(converted, ["原简体", "结果"])
+            XCTAssertEqual(result, .init(text: "結果繁體", reason: nil, rawText: "原繁體"))
+        }
+    }
+
+    func testForceTraditionalOffKeepsNoSnapshotRawAndRealConverterUnloaded() async throws {
+        let resource = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Generated/OpenCC/cn2tw.bin")
+        let converter = TraditionalChineseConverter(resourceURL: resource)
+        let convert: @MainActor (String) async throws -> String = { try converter.convert($0) }
+        let off = await TextEnhancement.process(raw: "里面的头发", snapshot: .success(nil), read: read, isCurrent: { true }, hasFullAccess: { true }, convert: convert)
+        XCTAssertEqual(off, .init(text: "里面的头发", reason: "尚未收到 Mac 設定"))
+        XCTAssertEqual(converter.statistics.loads, 0)
+        let on = await TextEnhancement.process(raw: "里面的头发", snapshot: .success(nil), forceTraditional: true, read: read, isCurrent: { true }, hasFullAccess: { true }, convert: convert)
+        XCTAssertEqual(on, .init(text: "裡面的頭髮", reason: "尚未收到 Mac 設定"))
+        XCTAssertEqual(converter.statistics.loads, 1)
+    }
+
+    func testForceTraditionalPreferenceDefaultsOffAndPersists() {
+        let suite = "force-traditional-\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        XCTAssertFalse(RecordPreferences(defaults: UserDefaults(suiteName: suite)!).forcesTraditionalChinese)
+        UserDefaults(suiteName: suite)!.set(true, forKey: "forceTraditionalChinese") // 主 App @AppStorage 寫入的規格鍵名
+        XCTAssertTrue(RecordPreferences(defaults: UserDefaults(suiteName: suite)!).forcesTraditionalChinese)
     }
 
     func testRealConverterStaysLazyForOtherLocalesAndConvertsThresholdAndDecline() async throws {
