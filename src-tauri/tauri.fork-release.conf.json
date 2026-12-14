@@ -1,10 +1,10 @@
 {
   "productName": "SayIt Fork",
-  "version": "0.22.0-fork.6",
+  "version": "0.22.0-fork.7",
   "identifier": "io.github.stevenkeng.sayit",
   "bundle": {
     "macOS": {
-      "bundleVersion": "6"
+      "bundleVersion": "7"
     }
   },
   "plugins": {
