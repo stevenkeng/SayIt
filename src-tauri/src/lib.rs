@@ -650,6 +650,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(plugins::hotkey_listener::init())
         .invoke_handler(tauri::generate_handler![
             request_app_restart,
@@ -702,6 +703,11 @@ pub fn run() {
             plugins::transcription::transcribe_audio,
             plugins::transcription::retranscribe_from_file,
             plugins::transcription::test_whisper_connection,
+            plugins::fork_lecture::fork_lecture_prepare,
+            plugins::fork_lecture::fork_lecture_cancel_prepare,
+            plugins::fork_lecture::fork_lecture_split_chunk,
+            plugins::fork_lecture::fork_lecture_delete_job,
+            plugins::fork_lecture::fork_lecture_write_text,
             plugins::sound_feedback::play_start_sound,
             plugins::sound_feedback::play_stop_sound,
             plugins::sound_feedback::play_error_sound,

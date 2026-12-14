@@ -2,6 +2,7 @@ import { createRouter, createWebHashHistory } from "vue-router";
 import RecordsView from "./views/RecordsView.vue";
 import DictionaryView from "./views/DictionaryView.vue";
 import PreferencesView from "./views/PreferencesView.vue";
+import ForkLectureView from "./views/ForkLectureView.vue";
 import { guardSettingsNavigation } from "./composables/useSettingsNavigation";
 
 const router = createRouter({
@@ -13,6 +14,8 @@ const router = createRouter({
     { path: "/dashboard", redirect: "/records" },
     { path: "/history", redirect: "/records" },
     { path: "/dictionary", component: DictionaryView },
+    // Fork：上課錄音檔轉錄
+    { path: "/lecture", component: ForkLectureView },
     // 設定模式：側欄換成設定分類，一個分類一個網址
     { path: "/settings", redirect: "/settings/general" },
     { path: "/settings/:tab", component: PreferencesView, props: true },

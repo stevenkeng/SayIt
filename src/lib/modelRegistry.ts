@@ -413,8 +413,9 @@ export const WHISPER_MODEL_LIST: WhisperModelConfig[] = [
   sttPreset("openrouter:openai/gpt-4o-transcribe", "GPT-4o Transcribe", 0),
   sttPreset("openrouter:deepgram/nova-3", "Deepgram Nova-3", 0.258),
   sttPreset("openrouter:x-ai/grok-stt-2.0", "Grok STT 2.0", 0.1),
+  // OpenRouter 的 Microsoft 模型以「每小時」標價（其他模型以每秒），$0.10/h 與 Microsoft 公告相同（2026-12-14）
+  sttPreset("openrouter:microsoft/mai-transcribe-2.5", "MAI-Transcribe 2.5", 0.1),
   // 價格 0 = 未知：OpenRouter 列的單位和其他模型不同（2026-12-10）
-  sttPreset("openrouter:microsoft/mai-transcribe-2.5", "MAI-Transcribe 2.5", 0),
   sttPreset("openrouter:qwen/qwen-audio-3.1-asr-flash", "Qwen-Audio 3.1 ASR Flash", 0),
   // ── Deepgram 直連（自己的 Deepgram 金鑰與免費額度）──
   sttPreset("deepgram:nova-3", "Nova-3", 0.258, true),

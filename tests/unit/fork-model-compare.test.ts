@@ -251,7 +251,8 @@ describe("useForkModelCompareStore: speech models", () => {
     const options = store.modelOptionsFor("stt");
     expect(options.find((option) => option.id === NOVA)?.hasKey).toBe(false);
     expect(options.find((option) => option.id === WHISPER)).toMatchObject({ isCurrent: true, price: { perHour: 0.111 } });
-    expect(options.find((option) => option.id === "openrouter:microsoft/mai-transcribe-2.5")?.price).toBeNull();
+    expect(options.find((option) => option.id === "openrouter:microsoft/mai-transcribe-2.5")?.price).toEqual({ perHour: 0.1 });
+    expect(options.find((option) => option.id === "openrouter:qwen/qwen-audio-3.1-asr-flash")?.price).toBeNull();
     expect(store.initialModelSelection("stt")).toEqual([WHISPER]);
   });
 

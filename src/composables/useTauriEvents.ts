@@ -17,6 +17,9 @@ export const VOCABULARY_CHANGED = "vocabulary:changed" as const;
 // 以此自訂事件可靠地通知所有 webview（見 lib.rs OS 主題輪詢）。
 export const THEME_OS_CHANGED = "theme:os-changed" as const;
 
+// Fork：上課錄音檔解碼與切段的進度（plugins/fork_lecture.rs）
+export const LECTURE_PREPARE_PROGRESS = "lecture:prepare-progress" as const;
+
 export const HOTKEY_PRESSED = "hotkey:pressed" as const;
 export const HOTKEY_RELEASED = "hotkey:released" as const;
 export const HOTKEY_TOGGLED = "hotkey:toggled" as const;

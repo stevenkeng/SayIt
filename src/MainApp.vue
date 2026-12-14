@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   AudioLines,
   BookOpen,
+  FileAudio,
   Download,
   Info,
   Keyboard,
@@ -73,6 +74,7 @@ const { t } = useI18n();
 const navItems = computed(() => [
   { path: "/records", label: t("mainApp.nav.records"), icon: markRaw(AudioLines) },
   { path: "/dictionary", label: t("mainApp.nav.words"), icon: markRaw(BookOpen) },
+  { path: "/lecture", label: t("mainApp.nav.lecture"), icon: markRaw(FileAudio) },
 ]);
 
 // 設定分類：順序照拍板 demo，各設定放哪一頁照計畫功能去向表
@@ -90,6 +92,7 @@ const { isInSettings, openSettings, exitSettings } = useSettingsNavigation();
 const PAGE_TITLE_KEYS: Record<string, string> = {
   "/records": "mainApp.nav.records",
   "/dictionary": "mainApp.nav.words",
+  "/lecture": "mainApp.nav.lecture",
 };
 const currentPageTitle = computed(() => {
   if (isInSettings.value) return t(`preferences.tabs.${String(route.params.tab ?? "general")}`);
