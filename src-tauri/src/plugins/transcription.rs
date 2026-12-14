@@ -187,6 +187,13 @@ fn retry_wait_secs(kind: &FailureKind, attempt: u32) -> Option<u64> {
 // ========== Shared Transcription Logic ==========
 
 /// 單次 API 嘗試：建 form → 送出 → 解析。回傳 (raw_text, no_speech_probability)
+/// 一次請求的時限：至少 120 秒；音訊長的（上課錄音一段 4～8 分鐘）多給，上傳加辨識才來得及
+fn request_timeout_secs(audio_ms: f64) -> u64 {
+    let audio_secs = (audio_ms.max(0.0) / 1000.0).ceil() as u64;
+    REQUEST_TIMEOUT_SECS.max(60 + audio_secs)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn attempt_transcription_request(
     wav_data: Vec<u8>,
     transcription_state: &TranscriptionState,
@@ -194,6 +201,7 @@ async fn attempt_transcription_request(
     vocabulary_term_list: Option<&[String]>,
     model: &str,
     language: Option<&str>,
+    timeout_secs: u64,
 ) -> Result<(String, f64), AttemptFailure> {
     let no_retry = |error: TranscriptionError| AttemptFailure {
         error,
@@ -245,8 +253,15 @@ async fn attempt_transcription_request(
     };
 
     // Send request (reuse shared client for connection pooling)
+    let request = request.timeout(std::time::Duration::from_secs(timeout_secs));
     let response = match request.send().await {
         Ok(response) => response,
+        Err(e) if e.is_timeout() => {
+            // 逾時要說清楚：前端原本把它當成「網路連線中斷」
+            return Err(no_retry(TranscriptionError::RequestFailed(format!(
+                "request timed out after {timeout_secs} s"
+            ))));
+        }
         Err(e) => {
             // timeout 不重試：120 秒才超時的請求再試兩次是災難
             let kind = if e.is_connect() {
@@ -371,6 +386,7 @@ async fn send_transcription_request(
             vocabulary_term_list.as_deref(),
             &model,
             language.as_deref(),
+            request_timeout_secs(sent_audio_duration_ms),
         )
         .await
         {
@@ -669,7 +685,15 @@ pub async fn test_whisper_connection(
 
     // 設定頁先即時讀鑰匙圈；首次引導則傳尚未儲存的候選金鑰。
     // 連線測試走單次嘗試——要的就是即時真實結果，不重試
-    attempt_transcription_request(wav_data, &transcription_state, &api_key, None, &model, None)
+    attempt_transcription_request(
+        wav_data,
+        &transcription_state,
+        &api_key,
+        None,
+        &model,
+        None,
+        REQUEST_TIMEOUT_SECS,
+    )
         .await
         .map(|_| ())
         .map_err(|failure| failure.error)
@@ -690,6 +714,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn request_timeout_grows_with_long_audio() {
+        assert_eq!(request_timeout_secs(5_000.0), REQUEST_TIMEOUT_SECS);
+        assert_eq!(request_timeout_secs(60_000.0), REQUEST_TIMEOUT_SECS);
+        assert_eq!(request_timeout_secs(105_000.0), 165);
+        assert_eq!(request_timeout_secs(480_000.0), 540);
+        assert_eq!(request_timeout_secs(-1.0), REQUEST_TIMEOUT_SECS);
+    }
 
     #[test]
     fn test_format_whisper_prompt_basic() {

@@ -835,8 +835,8 @@
     "cancel": "取消",
     "confirmStart": "開始",
     "previewTitle": "預覽：{name}",
-    "previewRange": "{start}–{end}。",
-    "previewDescription": "用目前的設定轉錄音三分之一處的一小段，看品質再決定要不要整個轉。之後整批轉錄時，語音模型一樣的話會直接沿用這段，不再收一次語音的錢。這裡改模型會改到所有檔案的設定。",
+    "previewRange": "{start}–{end}",
+    "previewDescription": "選一段用目前的設定轉錄，看品質再決定要不要整個轉。之後整批轉錄時，語音模型一樣的話會直接沿用這段，不再收一次語音的錢。這裡改模型會改到所有檔案的設定。",
     "previewRun": "預覽這段（約 {amount}）",
     "previewRunCached": "這組設定已經預覽過",
     "previewResults": "預覽結果",
@@ -876,7 +876,8 @@
       "prepareFailed": "讀取音檔失敗：{detail}",
       "splitFailed": "切段失敗：{detail}",
       "exportFailed": "匯出失敗：{detail}",
-      "tooManySameName": "同名的檔案太多：{name}"
+      "tooManySameName": "同名的檔案太多：{name}",
+      "sttTimeout": "等太久沒有回應（逾時）。"
     },
     "nothingToRun": "都轉好了。要轉別的錄音，按「新增音檔」；結果按每一列的「查看」。",
     "resultMeta": "{duration}，已花 {amount}",
@@ -885,6 +886,12 @@
     "confirmModels": "語音：{stt}；潤稿：{llm}。",
     "polishStartCost": "開始潤稿（約 {amount}）",
     "polishAgainCost": "重新潤稿（約 {amount}）",
-    "polishModelNote": "重新潤稿會用目前設定的 {model}。"
+    "polishModelNote": "重新潤稿會用目前設定的 {model}。",
+    "previewStartLabel": "從哪裡開始",
+    "previewLengthLabel": "長度",
+    "previewLengthOption": "{minutes} 分鐘",
+    "previewActualRange": "實際送出 {start}–{end}：起點和終點移到附近安靜的地方，不會切在一句話中間。",
+    "previewSilent": "這個範圍沒有聲音，換一段再試。",
+    "errorDetail": "詳細：{detail}"
   }
 }

@@ -835,8 +835,8 @@
     "cancel": "キャンセル",
     "confirmStart": "開始",
     "previewTitle": "プレビュー：{name}",
-    "previewRange": "{start}–{end}。",
-    "previewDescription": "今の設定で、録音の三分の一あたりの短い部分を文字起こしします。品質を見てから全体を処理できます。全体の処理で同じ音声モデルを使うと、この部分をそのまま使うので、音声の費用は二度かかりません。ここでモデルを変えると、すべてのファイルの設定が変わります。",
+    "previewRange": "{start}–{end}",
+    "previewDescription": "選んだ部分を今の設定で文字起こしします。品質を見てから全体を処理できます。全体の処理で同じ音声モデルを使うと、この部分をそのまま使うので、音声の費用は二度かかりません。ここでモデルを変えると、すべてのファイルの設定が変わります。",
     "previewRun": "この部分をプレビュー（約 {amount}）",
     "previewRunCached": "この設定はプレビュー済みです",
     "previewResults": "プレビューの結果",
@@ -876,7 +876,8 @@
       "prepareFailed": "音声を読み込めませんでした：{detail}",
       "splitFailed": "区間を分けられませんでした：{detail}",
       "exportFailed": "書き出しに失敗しました：{detail}",
-      "tooManySameName": "同じ名前のファイルが多すぎます：{name}"
+      "tooManySameName": "同じ名前のファイルが多すぎます：{name}",
+      "sttTimeout": "応答がありませんでした（タイムアウト）。"
     },
     "nothingToRun": "すべて文字起こし済みです。ほかの録音は「ファイルを追加」から、結果は各行の「表示」から開けます。",
     "resultMeta": "{duration}、使った額 {amount}",
@@ -885,6 +886,12 @@
     "confirmModels": "音声：{stt}。整文：{llm}。",
     "polishStartCost": "整文を開始（約 {amount}）",
     "polishAgainCost": "もう一度整文（約 {amount}）",
-    "polishModelNote": "もう一度整文すると、今の設定の {model} を使います。"
+    "polishModelNote": "もう一度整文すると、今の設定の {model} を使います。",
+    "previewStartLabel": "開始位置",
+    "previewLengthLabel": "長さ",
+    "previewLengthOption": "{minutes} 分",
+    "previewActualRange": "送信した範囲 {start}–{end}：始まりと終わりを近くの静かな所に移すので、文の途中では切れません。",
+    "previewSilent": "この範囲には音がありません。別の部分を選んでください。",
+    "errorDetail": "詳細：{detail}"
   }
 }

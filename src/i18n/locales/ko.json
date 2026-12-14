@@ -835,8 +835,8 @@
     "cancel": "취소",
     "confirmStart": "시작",
     "previewTitle": "미리 보기: {name}",
-    "previewRange": "{start}–{end}.",
-    "previewDescription": "현재 설정으로 녹음의 3분의 1 지점에서 짧은 부분을 받아씁니다. 품질을 보고 전체를 처리할지 정하세요. 전체 처리에서 같은 음성 모델을 쓰면 이 부분을 그대로 쓰므로 음성 비용이 다시 청구되지 않습니다. 여기서 모델을 바꾸면 모든 파일의 설정이 바뀝니다.",
+    "previewRange": "{start}–{end}",
+    "previewDescription": "선택한 부분을 현재 설정으로 받아씁니다. 품질을 보고 전체를 처리할지 정하세요. 전체 처리에서 같은 음성 모델을 쓰면 이 부분을 그대로 쓰므로 음성 비용이 다시 청구되지 않습니다. 여기서 모델을 바꾸면 모든 파일의 설정이 바뀝니다.",
     "previewRun": "이 부분 미리 보기 (약 {amount})",
     "previewRunCached": "이 설정으로 이미 미리 봤습니다",
     "previewResults": "미리 보기 결과",
@@ -876,7 +876,8 @@
       "prepareFailed": "오디오를 읽지 못했습니다: {detail}",
       "splitFailed": "구간을 나누지 못했습니다: {detail}",
       "exportFailed": "내보내기 실패: {detail}",
-      "tooManySameName": "같은 이름의 파일이 너무 많습니다: {name}"
+      "tooManySameName": "같은 이름의 파일이 너무 많습니다: {name}",
+      "sttTimeout": "응답이 너무 늦습니다(시간 초과)."
     },
     "nothingToRun": "모두 받아썼습니다. 다른 녹음은 \"파일 추가\"로, 결과는 각 줄의 \"보기\"로 엽니다.",
     "resultMeta": "{duration}, 쓴 금액 {amount}",
@@ -885,6 +886,12 @@
     "confirmModels": "음성: {stt}. 다듬기: {llm}.",
     "polishStartCost": "다듬기 시작 (약 {amount})",
     "polishAgainCost": "다시 다듬기 (약 {amount})",
-    "polishModelNote": "다시 다듬으면 현재 설정의 {model}을 씁니다."
+    "polishModelNote": "다시 다듬으면 현재 설정의 {model}을 씁니다.",
+    "previewStartLabel": "시작 위치",
+    "previewLengthLabel": "길이",
+    "previewLengthOption": "{minutes}분",
+    "previewActualRange": "보낸 범위 {start}–{end}: 시작과 끝을 근처의 조용한 곳으로 옮기므로 문장 중간에서 잘리지 않습니다.",
+    "previewSilent": "이 범위에는 소리가 없습니다. 다른 부분을 고르세요.",
+    "errorDetail": "자세히: {detail}"
   }
 }

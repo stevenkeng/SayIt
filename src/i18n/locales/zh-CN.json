@@ -835,8 +835,8 @@
     "cancel": "取消",
     "confirmStart": "开始",
     "previewTitle": "预览：{name}",
-    "previewRange": "{start}–{end}。",
-    "previewDescription": "用当前设置转录音三分之一处的一小段，看质量再决定要不要整个转。之后整批转录时，语音模型相同的话会直接沿用这段，不再收一次语音的钱。这里改模型会改到所有文件的设置。",
+    "previewRange": "{start}–{end}",
+    "previewDescription": "选一段用当前设置转录，看质量再决定要不要整个转。之后整批转录时，语音模型相同的话会直接沿用这段，不再收一次语音的钱。这里改模型会改到所有文件的设置。",
     "previewRun": "预览这段（约 {amount}）",
     "previewRunCached": "这组设置已经预览过",
     "previewResults": "预览结果",
@@ -876,7 +876,8 @@
       "prepareFailed": "读取音频失败：{detail}",
       "splitFailed": "切段失败：{detail}",
       "exportFailed": "导出失败：{detail}",
-      "tooManySameName": "同名的文件太多：{name}"
+      "tooManySameName": "同名的文件太多：{name}",
+      "sttTimeout": "等太久没有响应（超时）。"
     },
     "nothingToRun": "都转好了。要转别的录音，按“添加音频”；结果按每一行的“查看”。",
     "resultMeta": "{duration}，已花 {amount}",
@@ -885,6 +886,12 @@
     "confirmModels": "语音：{stt}；润稿：{llm}。",
     "polishStartCost": "开始润稿（约 {amount}）",
     "polishAgainCost": "重新润稿（约 {amount}）",
-    "polishModelNote": "重新润稿会用当前设置的 {model}。"
+    "polishModelNote": "重新润稿会用当前设置的 {model}。",
+    "previewStartLabel": "从哪里开始",
+    "previewLengthLabel": "长度",
+    "previewLengthOption": "{minutes} 分钟",
+    "previewActualRange": "实际送出 {start}–{end}：起点和终点移到附近安静的地方，不会切在一句话中间。",
+    "previewSilent": "这个范围没有声音，换一段再试。",
+    "errorDetail": "详细：{detail}"
   }
 }

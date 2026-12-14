@@ -21,18 +21,18 @@ import { getDefaultMaxTokens, getProviderIdForModel } from "../lib/llmProvider";
 import { enhanceText } from "../lib/enhancer";
 import { applyTranscriptTextTransforms } from "../lib/transcriptTextTransforms";
 import { extractErrorMessage, getEnhancementErrorMessage, getTranscriptionErrorMessage } from "../lib/errorUtils";
+import { logErrorLine } from "../lib/logger";
 import {
   ESTIMATED_TOKENS_PER_MINUTE,
   MAX_ATTEMPTS,
   MAX_SPLIT_DEPTH,
   MIN_SPLIT_MS,
-  PREVIEW_EXCERPT_MS,
-  PREVIEW_MIN_SPLIT_MS,
+  PREVIEW_DEFAULT_LENGTH_MS,
   buildLecturePolishInput,
   buildLecturePolishPrompt,
   buildPolishSource,
   buildRawTranscript,
-  choosePreviewPartIndex,
+  clampPreviewRange,
   classifyPolishError,
   classifySttError,
   cleanPolishOutput,
@@ -46,6 +46,8 @@ import {
   joinPath,
   needsCostConfirmation,
   numberedFileName,
+  partsInRange,
+  previewBoundary,
   retryDelayMs,
   scriptRuleFor,
   splitForPolish,
@@ -62,7 +64,10 @@ import { getEffectiveTranscriptLocale } from "./useHistoryStore";
 import { useSettingsStore } from "./useSettingsStore";
 import { useVocabularyStore } from "./useVocabularyStore";
 
+export { PREVIEW_LENGTH_OPTIONS_MS, PREVIEW_START_STEP_MS } from "../lib/forkLecture";
 export const LECTURE_CONCURRENCY = 3;
+/** 試聽一段最多送幾次（網路、逾時、伺服器錯誤才重試） */
+const PREVIEW_ATTEMPTS = 3;
 /** 使用者說過想用的語音模型：有 OpenRouter 金鑰、沒選過別的就預選它 */
 export const PREFERRED_LECTURE_STT_MODEL_ID = `${OPENROUTER_MODEL_PREFIX}microsoft/mai-transcribe-2.5`;
 const POLISH_MAX_ATTEMPTS = 3;
@@ -89,6 +94,8 @@ export interface LecturePart extends TranscriptPart {
   errorMessage: string;
   /** 文字來自試聽：沒有再付一次錢 */
   isFromPreview: boolean;
+  /** 最後一次失敗的原始訊息（介面顯示，方便找原因） */
+  errorDetail: string;
 }
 
 export type PolishSegmentStatus = "queued" | "running" | "done" | "fallback";
@@ -114,6 +121,14 @@ export interface LectureSpend {
 
 export interface LecturePreviewResult {
   id: string;
+  /** 使用者選的範圍（快取用） */
+  requestStartMs: number;
+  requestEndMs: number;
+  /** 實際送出的範圍：起點終點移到附近安靜的地方 */
+  startMs: number;
+  endMs: number;
+  /** 每段的文字：整批轉錄時語音模型一樣就直接沿用 */
+  partTextList: { partId: string; text: string }[];
   sttModelId: string;
   /** 空字串＝這次沒有試潤稿 */
   llmModelId: string;
@@ -139,10 +154,13 @@ export interface LectureFile {
   segments: PolishSegment[];
   polishError: string;
   spent: LectureSpend;
-  /** 試聽用的那段；空字串＝還沒切 */
-  previewPartId: string;
+  /** 試聽起點；null＝還沒選過，用錄音三分之一處 */
+  previewStartMs: number | null;
+  previewLengthMs: number;
   previewList: LecturePreviewResult[];
   previewError: string;
+  /** 試聽失敗的原始訊息 */
+  previewErrorDetail: string;
 }
 
 /** 開始時固定下來的設定：跑到一半改下拉選單不影響這次 */
@@ -158,6 +176,8 @@ interface Run {
   fatalMessage: string;
   /** 造成 fatalMessage 的模型（介面顯示是哪個服務的金鑰有問題） */
   fatalModelId: string;
+  /** fatalMessage 的原始訊息 */
+  fatalDetail: string;
   abort: AbortController;
   settings: RunSettings;
 }
@@ -290,26 +310,26 @@ export function spentTotal(file: LectureFile): number {
   return file.spent.stt + file.spent.polish;
 }
 
-/** 試聽片段的時間範圍；還沒切出來時回傳預計的範圍 */
+/** 使用者選的試聽範圍（還沒切）；檔案還沒讀好回傳 null */
 export function previewRange(file: LectureFile): { startMs: number; endMs: number } | null {
-  if (!file.prepared) return null;
-  const part = file.parts.find((item) => item.id === file.previewPartId);
-  if (part) return { startMs: part.startMs, endMs: part.endMs };
-  const index = choosePreviewPartIndex(file.parts, file.prepared.durationMs);
-  if (index < 0) return null;
-  const candidate = file.parts[index];
-  const length = candidate.endMs - candidate.startMs;
-  return {
-    startMs: candidate.startMs,
-    endMs: length > PREVIEW_MIN_SPLIT_MS ? candidate.startMs + PREVIEW_EXCERPT_MS : candidate.endMs,
-  };
+  if (!file.prepared || file.prepared.durationMs <= 0) return null;
+  return clampPreviewRange(file.prepared.durationMs, file.previewStartMs, file.previewLengthMs);
 }
 
 /** 還沒開始轉錄（試聽之外沒有付過語音的錢）：可以試聽 */
 export function canPreview(file: LectureFile): boolean {
   return file.status === "ready" &&
     !hasTranscript(file) &&
-    previewRange(file) !== null;
+    previewRange(file) !== null &&
+    file.parts.some((part) => part.status !== "skipped");
+}
+
+/** 錯誤的原始訊息：給使用者或開發者找原因，太長就截斷 */
+export function errorDetailOf(error: unknown): string {
+  // Rust 的語音錯誤不管哪個服務都寫「Groq API」：拿掉服務名，免得誤會
+  const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  const text = raw.replace(/Groq API /g, "API ");
+  return text.length > 300 ? `${text.slice(0, 300)}…` : text;
 }
 
 export const useForkLectureStore = defineStore("forkLecture", () => {
@@ -335,6 +355,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
   /** 讓整批停下來的錯誤（金鑰錯、額度用完） */
   const runError = ref("");
   const runErrorModelId = ref("");
+  const runErrorDetail = ref("");
   let activeRun: Run | null = null;
 
   const isRunning = computed(() => runState.value !== null);
@@ -430,12 +451,17 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     else file.spent.polish += cost;
   }
 
-  /** 試聽過、這次會直接沿用的段 */
-  function reusablePreviewPart(file: LectureFile, settings: RunSettings): { part: LecturePart; result: LecturePreviewResult } | null {
-    const part = file.parts.find((item) => item.id === file.previewPartId);
-    if (!part || part.status === "done" || part.status === "skipped") return null;
-    const result = [...file.previewList].reverse().find((item) => item.sttModelId === settings.sttModelId && item.raw !== "");
-    return result ? { part, result } : null;
+  /** 試聽過、這次會直接沿用的段：partId → 文字（語音模型要一樣；後面的試聽蓋過前面的） */
+  function reusablePreviewTexts(file: LectureFile, settings: RunSettings): Map<string, string> {
+    const textMap = new Map<string, string>();
+    for (const result of file.previewList) {
+      if (result.sttModelId !== settings.sttModelId) continue;
+      for (const { partId, text } of result.partTextList) {
+        const part = file.parts.find((item) => item.id === partId);
+        if (part && (part.status === "queued" || part.status === "failed")) textMap.set(partId, text);
+      }
+    }
+    return textMap;
   }
 
   function polishTokensFromDuration(ms: number): number {
@@ -445,24 +471,27 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
   /** 一個檔案還要花多少：還沒送的段＋還沒潤的稿 */
   function estimateFile(file: LectureFile, settings: RunSettings) {
     if (file.status !== "ready") return { stt: 0, polish: 0, hasUnknownPrice: false, durationMs: 0, reusedMs: 0, willRun: false };
-    const reuse = reusablePreviewPart(file, settings);
+    const reuseMap = reusablePreviewTexts(file, settings);
     const pendingList = file.parts.filter(
-      (part) => (part.status === "queued" || part.status === "failed") && part.id !== reuse?.part.id,
+      (part) => (part.status === "queued" || part.status === "failed") && !reuseMap.has(part.id),
     );
     const pendingMsList = pendingList.map((part) => part.endMs - part.startMs);
     const pendingMs = pendingMsList.reduce((sum, ms) => sum + ms, 0);
     const stt = pendingMsList.length > 0 ? estimateSttCost(pendingMsList, sttPerHour(settings.sttModelId)) : 0;
+    const reusedPartList = file.parts.filter((part) => reuseMap.has(part.id));
+    const reusedMs = reusedPartList.reduce((sum, part) => sum + part.endMs - part.startMs, 0);
+    const hasReuse = reuseMap.size > 0;
 
     let polish: number | null = 0;
     const willPolish = settings.isPolishEnabled;
     if (willPolish) {
       const price = tokenPrice(settings.llmModelId);
       const promptTokens = estimatePromptTokens(settings.courseInfo, 50);
-      const transcriptWillChange = pendingList.length > 0 || reuse !== null;
+      const transcriptWillChange = pendingList.length > 0 || hasReuse;
       if (transcriptWillChange || file.segments.length === 0) {
         // 轉錄完會整份重新潤稿：已經有的字用字數估，還沒轉的用長度估
         const doneText = buildPolishSource(file.parts);
-        const reuseText = reuse?.result.raw ?? "";
+        const reuseText = [...reuseMap.values()].join("\n\n");
         const tokens = estimateTextTokens(doneText) + estimateTextTokens(reuseText) + polishTokensFromDuration(pendingMs);
         polish = tokens > 0 ? estimatePolishCost(tokens, estimateSegmentCount(Math.ceil(tokens / 1.3)), promptTokens, price) : 0;
       } else {
@@ -472,13 +501,13 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
       }
     }
     // 只剩潤稿：轉好了、要潤稿、還有沒潤的（價格未知 polish 是 null，也算要跑）
-    const willRun = pendingList.length > 0 || reuse !== null || (willPolish && polish !== 0);
+    const willRun = pendingList.length > 0 || hasReuse || (willPolish && polish !== 0);
     return {
       stt,
       polish,
       hasUnknownPrice: stt === null || polish === null,
-      durationMs: pendingMs + (reuse ? reuse.part.endMs - reuse.part.startMs : 0),
-      reusedMs: reuse ? reuse.part.endMs - reuse.part.startMs : 0,
+      durationMs: pendingMs + reusedMs,
+      reusedMs,
       willRun,
     };
   }
@@ -617,9 +646,11 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
         segments: [],
         polishError: "",
         spent: emptySpend(),
-        previewPartId: "",
+        previewStartMs: null,
+        previewLengthMs: PREVIEW_DEFAULT_LENGTH_MS,
         previewList: [],
         previewError: "",
+        previewErrorDetail: "",
       });
     }
     await decodeWaiting();
@@ -664,6 +695,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
         attempts: 0,
         splitDepth: 0,
         errorMessage: "",
+        errorDetail: "",
         isFromPreview: false,
       }));
       if (result.chunks.every((chunk) => chunk.isSilent)) {
@@ -704,7 +736,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
 
   function newRun(settings: RunSettings): Run {
     activeRun?.abort.abort();
-    const run: Run = { stopped: false, fatalMessage: "", fatalModelId: "", abort: new AbortController(), settings };
+    const run: Run = { stopped: false, fatalMessage: "", fatalModelId: "", fatalDetail: "", abort: new AbortController(), settings };
     activeRun = run;
     return run;
   }
@@ -716,10 +748,13 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
   }
 
   function newPart(id: string, fields: Pick<LecturePart, "filePath" | "startMs" | "endMs" | "status" | "splitDepth">): LecturePart {
-    return { id, ...fields, text: "", attempts: 0, errorMessage: "", isFromPreview: false };
+    return { id, ...fields, text: "", attempts: 0, errorMessage: "", errorDetail: "", isFromPreview: false };
   }
 
-  /** 把一段切成兩段放回原位；near 有給就切在那附近（試聽），沒給就切在中間（失敗重送） */
+  /**
+   * 把一段切成兩段放回原位；near 有給就切在那附近（試聽範圍的邊界），沒給就切在中間（失敗重送）。
+   * 試聽切的不算進 splitDepth：之後送出失敗還能再對半切。
+   */
   async function splitPartFile(file: LectureFile, part: LecturePart, nearMs: number | null): Promise<[LecturePart, LecturePart]> {
     const split = await invoke<LectureSplit>("fork_lecture_split_chunk", { filePath: part.filePath, nearMs });
     const halfList = [split.first, split.second].map((chunk, index) =>
@@ -728,7 +763,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
         startMs: part.startMs + chunk.startMs,
         endMs: part.startMs + chunk.endMs,
         status: chunk.isSilent ? "skipped" : "queued",
-        splitDepth: part.splitDepth + 1,
+        splitDepth: nearMs === null ? part.splitDepth + 1 : part.splitDepth,
       }),
     ) as [LecturePart, LecturePart];
     const index = file.parts.findIndex((item) => item.id === part.id);
@@ -770,6 +805,12 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     return buildLecturePolishPrompt(scriptRuleFor(getEffectiveTranscriptLocale(settingsStore)));
   }
 
+  /** 語音請求失敗的訊息；逾時另外說，不要說成網路斷線 */
+  function sttErrorText(error: unknown): string {
+    if (/timed out after/i.test(extractErrorMessage(error))) return t("forkLecture.errors.sttTimeout");
+    return getTranscriptionErrorMessage(error);
+  }
+
   function polishErrorText(error: unknown): string {
     return extractErrorMessage(error) === "API Key not configured"
       ? getTranscriptionErrorMessage(new Error("API_KEY_MISSING"))
@@ -800,11 +841,14 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
       } catch (error) {
         const kind = classifySttError(extractErrorMessage(error));
         part.attempts += 1;
-        part.errorMessage = getTranscriptionErrorMessage(error);
+        part.errorMessage = sttErrorText(error);
+        part.errorDetail = errorDetailOf(error);
+        logErrorLine(`[lecture] part ${part.id} attempt ${part.attempts} failed: ${part.errorDetail}`);
         if (kind === "fatal") {
           part.status = "failed";
           run.fatalMessage = part.errorMessage;
           run.fatalModelId = modelId;
+          run.fatalDetail = part.errorDetail;
           run.stopped = true;
           return [];
         }
@@ -831,11 +875,14 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
 
   async function transcribeFile(run: Run, file: LectureFile): Promise<void> {
     file.transcribeError = "";
-    const reuse = reusablePreviewPart(file, run.settings);
-    if (reuse) {
-      reuse.part.text = reuse.result.raw;
-      reuse.part.status = "done";
-      reuse.part.isFromPreview = true;
+    for (const [partId, text] of reusablePreviewTexts(file, run.settings)) {
+      const part = file.parts.find((item) => item.id === partId);
+      if (!part) continue;
+      part.text = text;
+      part.status = "done";
+      part.isFromPreview = true;
+      part.errorMessage = "";
+      part.errorDetail = "";
     }
     for (const part of file.parts) {
       if (part.status === "failed") {
@@ -855,8 +902,9 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
       };
       await Promise.all(Array.from({ length: LECTURE_CONCURRENCY }, worker));
     } catch (error) {
-      run.fatalMessage = getTranscriptionErrorMessage(error);
+      run.fatalMessage = sttErrorText(error);
       run.fatalModelId = run.settings.sttModelId;
+      run.fatalDetail = errorDetailOf(error);
       run.stopped = true;
     } finally {
       for (const part of file.parts) {
@@ -909,10 +957,12 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
         const kind = classifyPolishError(error, extractErrorMessage(error));
         segment.attempts += 1;
         segment.errorMessage = polishErrorText(error);
+        logErrorLine(`[lecture] cleanup ${segment.id} failed: ${errorDetailOf(error)}`);
         if (kind === "fatal") {
           segment.status = "queued";
           run.fatalMessage = segment.errorMessage;
           run.fatalModelId = run.settings.llmModelId;
+          run.fatalDetail = errorDetailOf(error);
           run.stopped = true;
           return [];
         }
@@ -974,11 +1024,12 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     if (targetList.length === 0) return null;
     const run = newRun(settings);
     runError.value = "";
+    runErrorDetail.value = "";
     try {
       for (const [index, file] of targetList.entries()) {
         if (run.stopped) break;
         runState.value = { fileId: file.id, phase: "transcribe", fileNumber: index + 1, fileCount: targetList.length };
-        const willTranscribe = hasPendingParts(file) || reusablePreviewPart(file, settings) !== null;
+        const willTranscribe = hasPendingParts(file) || reusablePreviewTexts(file, settings).size > 0;
         if (willTranscribe) {
           await transcribeFile(run, file);
           if (run.stopped) break;
@@ -992,6 +1043,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     } finally {
       runError.value = run.fatalMessage;
       runErrorModelId.value = run.fatalModelId;
+      runErrorDetail.value = run.fatalDetail;
       if (activeRun === run) {
         runState.value = null;
         activeRun = null;
@@ -1022,12 +1074,14 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     }
     const run = newRun(currentSettings());
     runError.value = "";
+    runErrorDetail.value = "";
     runState.value = { fileId, phase: "polish", fileNumber: 1, fileCount: 1 };
     try {
       await polishFile(run, file);
     } finally {
       runError.value = run.fatalMessage;
       runErrorModelId.value = run.fatalModelId;
+      runErrorDetail.value = run.fatalDetail;
       if (activeRun === run) {
         runState.value = null;
         activeRun = null;
@@ -1037,10 +1091,24 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
 
   // ── 試聽 ──
 
+  function setPreviewRange(fileId: string, startMs: number | null, lengthMs: number) {
+    const file = findFile(fileId);
+    if (!file || !file.prepared) return;
+    file.previewLengthMs = lengthMs;
+    file.previewStartMs = startMs === null ? null : clampPreviewRange(file.prepared.durationMs, startMs, lengthMs).startMs;
+  }
+
+  /** 同一個範圍、同一組設定試過的結果：speech＝語音可以沿用，full＝連潤稿都一樣 */
   function findPreview(file: LectureFile, settings: RunSettings) {
-    const speech = [...file.previewList].reverse().find((item) => item.sttModelId === settings.sttModelId && item.raw !== "");
+    const range = previewRange(file);
+    const sameRange = (item: LecturePreviewResult) =>
+      range !== null && item.requestStartMs === range.startMs && item.requestEndMs === range.endMs;
+    const speech = [...file.previewList].reverse().find(
+      (item) => sameRange(item) && item.sttModelId === settings.sttModelId && item.raw !== "",
+    );
     const full = speech && [...file.previewList].reverse().find(
       (item) =>
+        sameRange(item) &&
         item.sttModelId === settings.sttModelId &&
         item.raw !== "" &&
         (settings.isPolishEnabled
@@ -1050,50 +1118,92 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     return { speech, full };
   }
 
-  /** 切出試聽片段：段太長就在一分半附近切開，之後整批轉錄時沿用切好的兩段 */
-  async function ensurePreviewPart(file: LectureFile): Promise<LecturePart | null> {
-    const existing = file.parts.find((part) => part.id === file.previewPartId);
-    if (existing) return existing;
-    if (!file.prepared) return null;
-    const index = choosePreviewPartIndex(file.parts, file.prepared.durationMs);
-    if (index < 0) return null;
-    const candidate = file.parts[index];
-    if (candidate.endMs - candidate.startMs <= PREVIEW_MIN_SPLIT_MS) {
-      file.previewPartId = candidate.id;
-      return candidate;
+  /** 範圍的一端：靠近段的邊界就用邊界，不然在那附近安靜的地方切開，回傳實際的時間 */
+  async function cutAt(file: LectureFile, ms: number): Promise<number> {
+    const boundary = previewBoundary(file.parts, ms);
+    if (boundary.kind === "edge") return boundary.ms;
+    const [first] = await splitPartFile(file, file.parts[boundary.partIndex], boundary.offsetMs);
+    return first.endMs;
+  }
+
+  /** 切出試聽範圍：切好的段就是整批轉錄會送的段，之後可以直接沿用 */
+  async function preparePreviewParts(file: LectureFile, range: { startMs: number; endMs: number }) {
+    const startMs = await cutAt(file, range.startMs);
+    const endMs = await cutAt(file, range.endMs);
+    return { startMs, endMs, partList: partsInRange(file.parts, startMs, endMs) };
+  }
+
+  /** 試聽送一段：網路、逾時、伺服器錯誤會重試；金鑰問題直接停 */
+  async function transcribePreviewPart(run: Run, part: LecturePart, termList: string[]): Promise<string> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await callStt(part.filePath, run.settings.sttModelId, termList);
+      } catch (error) {
+        logErrorLine(`[lecture] preview ${part.id} attempt ${attempt} failed: ${errorDetailOf(error)}`);
+        const kind = classifySttError(extractErrorMessage(error));
+        if (kind !== "retry" || attempt >= PREVIEW_ATTEMPTS || run.stopped) throw error;
+        await sleep(retryDelayMs(attempt));
+        if (run.stopped) throw error;
+      }
     }
-    const [first] = await splitPartFile(file, candidate, PREVIEW_EXCERPT_MS);
-    file.previewPartId = first.id;
-    return first;
   }
 
   /**
-   * 用目前的設定試聽一段：同一個語音模型試過就不再送語音，只換潤稿模型也只付潤稿的錢。
+   * 用目前的設定試聽選的範圍：同一個範圍、同一個語音模型試過就不再送語音，只換潤稿模型也只付潤稿的錢。
    * 結果放進 previewList（新的在最後）。
    */
   async function runPreview(fileId: string): Promise<LecturePreviewResult | null> {
     const file = findFile(fileId);
     if (!file || isRunning.value || !canPreview(file)) return null;
     const settings = currentSettings();
-    if (!settings.sttModelId) return null;
+    const range = previewRange(file);
+    if (!settings.sttModelId || !range) return null;
     const cached = findPreview(file, settings);
     if (cached.full) return cached.full;
     const run = newRun(settings);
     runError.value = "";
+    runErrorDetail.value = "";
     file.previewError = "";
+    file.previewErrorDetail = "";
     runState.value = { fileId, phase: "preview", fileNumber: 1, fileCount: 1 };
     try {
-      const part = await ensurePreviewPart(file);
-      if (!part) return null;
-      let raw = cached.speech?.raw ?? "";
-      if (!raw) {
+      let actual = { startMs: range.startMs, endMs: range.endMs };
+      let partTextList: { partId: string; text: string }[] = [];
+      if (cached.speech) {
+        actual = { startMs: cached.speech.startMs, endMs: cached.speech.endMs };
+        partTextList = cached.speech.partTextList;
+      } else {
+        const prepared = await preparePreviewParts(file, range);
+        actual = { startMs: prepared.startMs, endMs: prepared.endMs };
+        if (prepared.partList.length === 0) {
+          file.previewError = t("forkLecture.previewSilent");
+          return null;
+        }
         const termList = await vocabularyStore.getWhisperTermList(settingsStore.isSmartDictionaryEnabled);
-        raw = await callStt(part.filePath, settings.sttModelId, termList);
-        addSttSpend(file, settings.sttModelId, part.endMs - part.startMs);
+        const textMap = new Map<string, string>();
+        const queue = [...prepared.partList];
+        const worker = async () => {
+          while (queue.length > 0 && !run.stopped) {
+            const part = queue.shift()!;
+            const text = await transcribePreviewPart(run, part, termList);
+            // 停止後才回來的結果也算錢：這次已經付了
+            addSttSpend(file, settings.sttModelId, part.endMs - part.startMs);
+            textMap.set(part.id, text);
+          }
+        };
+        await Promise.all(Array.from({ length: LECTURE_CONCURRENCY }, worker));
+        if (run.stopped) return null;
+        partTextList = prepared.partList.map((part) => ({ partId: part.id, text: textMap.get(part.id) ?? "" }));
       }
+      const raw = partTextList.map((item) => item.text.trim()).filter((text) => text !== "").join("\n\n");
       previewSerial += 1;
       const result: LecturePreviewResult = {
         id: `v${previewSerial}`,
+        requestStartMs: range.startMs,
+        requestEndMs: range.endMs,
+        startMs: actual.startMs,
+        endMs: actual.endMs,
+        partTextList,
         sttModelId: settings.sttModelId,
         llmModelId: settings.isPolishEnabled ? settings.llmModelId : "",
         courseInfo: settings.courseInfo,
@@ -1109,6 +1219,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
           if (text && isPolishLengthPlausible(raw, text)) result.polished = text;
           else result.polishError = t(text ? "forkLecture.polishLengthChanged" : "forkLecture.polishEmpty");
         } catch (error) {
+          logErrorLine(`[lecture] preview cleanup failed: ${errorDetailOf(error)}`);
           result.polishError = run.stopped ? "" : polishErrorText(error);
         }
       }
@@ -1116,7 +1227,10 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
       file.previewList.push(result);
       return result;
     } catch (error) {
-      file.previewError = run.stopped ? "" : getTranscriptionErrorMessage(error);
+      if (!run.stopped) {
+        file.previewError = sttErrorText(error);
+        file.previewErrorDetail = errorDetailOf(error);
+      }
       return null;
     } finally {
       if (activeRun === run) {
@@ -1193,6 +1307,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     const jobIdList = fileList.value.map((file) => file.prepared?.jobId).filter((id): id is string => !!id);
     fileList.value = [];
     runError.value = "";
+    runErrorDetail.value = "";
     for (const jobId of jobIdList) await deleteJob(jobId);
   }
 
@@ -1206,6 +1321,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     runState,
     runError,
     runErrorModelId,
+    runErrorDetail,
     isRunning,
     sttOptionList,
     llmOptionList,
@@ -1219,6 +1335,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     fileEstimate,
     previewEstimate,
     polishEstimate,
+    setPreviewRange,
     modelDisplayName,
     initModels,
     setSttModel,

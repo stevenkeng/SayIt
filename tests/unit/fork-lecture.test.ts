@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { reactive } from "vue";
+import i18n from "../../src/i18n";
 import {
   buildLecturePolishInput,
   buildLecturePolishPrompt,
   buildRawTranscript,
-  choosePreviewPartIndex,
+  clampPreviewRange,
+  partsInRange,
+  previewBoundary,
   classifyPolishError,
   classifySttError,
   cleanPolishOutput,
@@ -291,18 +294,29 @@ describe("forkLecture helpers", () => {
     expect(exportBaseName("C:\\rec\\a:b.mp3")).toBe("a_b");
     expect(exportBaseName("")).toBe("lecture");
   });
-  it("chooses the part at one third of the recording for the preview, skipping silent parts", () => {
+  it("starts the preview at one third of the recording by default and keeps it inside the recording", () => {
+    expect(clampPreviewRange(13 * MINUTE, null, 3 * MINUTE)).toEqual({ startMs: 255_000, endMs: 435_000 });
+    expect(clampPreviewRange(13 * MINUTE, 12 * MINUTE, 3 * MINUTE)).toEqual({ startMs: 10 * MINUTE, endMs: 13 * MINUTE });
+    expect(clampPreviewRange(13 * MINUTE, -5, 90_000)).toEqual({ startMs: 0, endMs: 90_000 });
+    // 錄音比選的長度短：整個錄音
+    expect(clampPreviewRange(100_000, null, 3 * MINUTE)).toEqual({ startMs: 0, endMs: 100_000 });
+  });
+
+  it("uses a part boundary near the chosen time, and cuts inside a part otherwise", () => {
     const partList = [
       { startMs: 0, endMs: 6 * MINUTE, status: "queued" as const, text: "" },
       { startMs: 6 * MINUTE, endMs: 7 * MINUTE, status: "skipped" as const, text: "" },
       { startMs: 7 * MINUTE, endMs: 13 * MINUTE, status: "queued" as const, text: "" },
     ];
-    expect(choosePreviewPartIndex(partList, 13 * MINUTE)).toBe(0);
-    expect(choosePreviewPartIndex(partList, 30 * MINUTE)).toBe(2);
-    // 三分之一處落在沒聲音的段：取最近的
-    expect(choosePreviewPartIndex(partList, 18.6 * MINUTE)).toBe(0);
-    expect(choosePreviewPartIndex(partList, 19.8 * MINUTE)).toBe(2);
-    expect(choosePreviewPartIndex([{ ...partList[1] }], MINUTE)).toBe(-1);
+    expect(previewBoundary(partList, 10_000)).toEqual({ kind: "edge", ms: 0 });
+    expect(previewBoundary(partList, 5 * MINUTE + 50_000)).toEqual({ kind: "edge", ms: 6 * MINUTE });
+    expect(previewBoundary(partList, 255_000)).toEqual({ kind: "cut", partIndex: 0, offsetMs: 255_000 });
+    // 落在沒聲音的段：不切，用近的邊界
+    expect(previewBoundary(partList, 6 * MINUTE + 20_000)).toEqual({ kind: "edge", ms: 6 * MINUTE });
+    expect(previewBoundary(partList, 6 * MINUTE + 40_000)).toEqual({ kind: "edge", ms: 7 * MINUTE });
+    expect(previewBoundary(partList, 20 * MINUTE)).toEqual({ kind: "edge", ms: 13 * MINUTE });
+    expect(partsInRange(partList, 0, 13 * MINUTE).map((part) => part.startMs)).toEqual([0, 7 * MINUTE]);
+    expect(partsInRange(partList, 0, 12 * MINUTE)).toHaveLength(1);
   });
 
   it("asks before a run of US$0.50 or more, or with an unknown price", () => {
@@ -334,12 +348,17 @@ function sttCalls() {
   return invokeMock.mock.calls.filter(([command]) => command === "retranscribe_from_file");
 }
 
-/** 試聽時把 0–6 分那段在 1:30 切開 */
+/** 試聽切段：剛好切在要的時間（真的會移到附近安靜的地方）；測試的段都是 6 分鐘 */
+const splitCallList: { filePath: string; nearMs: number | null }[] = [];
 const previewSplit = {
-  fork_lecture_split_chunk: (args: { filePath: string; nearMs: number | null }) => ({
-    first: { index: 0, filePath: args.filePath.replace(".wav", "a.wav"), startMs: 0, endMs: 90_000, isSilent: false },
-    second: { index: 1, filePath: args.filePath.replace(".wav", "b.wav"), startMs: 90_000, endMs: 6 * MINUTE, isSilent: false },
-  }),
+  fork_lecture_split_chunk: (args: { filePath: string; nearMs: number | null }) => {
+    splitCallList.push(args);
+    const cut = args.nearMs ?? 3 * MINUTE;
+    return {
+      first: { index: 0, filePath: args.filePath.replace(".wav", "a.wav"), startMs: 0, endMs: cut, isSilent: false },
+      second: { index: 1, filePath: args.filePath.replace(".wav", "b.wav"), startMs: cut, endMs: 6 * MINUTE, isSilent: false },
+    };
+  },
 };
 
 describe("useForkLectureStore: files", () => {
@@ -689,11 +708,15 @@ describe("useForkLectureStore: cleanup", () => {
 });
 
 describe("useForkLectureStore: preview", () => {
-  it("previews 90 seconds of the part at one third of the recording, and the full run reuses it", async () => {
+  beforeEach(() => {
+    splitCallList.length = 0;
+  });
+
+  it("previews three minutes from one third into the recording, and the full run reuses what it sent", async () => {
     routeInvoke(
       {
-        "/jobs/job1/chunk-000a.wav": "試聽的一分半。",
-        "/jobs/job1/chunk-000b.wav": "後面四分半。",
+        "/jobs/job1/chunk-000a.wav": "前面。",
+        "/jobs/job1/chunk-000b.wav": "試聽。",
         "/jobs/job1/chunk-002.wav": "第三段。",
       },
       previewSplit,
@@ -702,28 +725,57 @@ describe("useForkLectureStore: preview", () => {
     store.initModels();
     const file = await addOne(store);
     expect(canPreview(file)).toBe(true);
-    expect(previewRange(file)).toEqual({ startMs: 0, endMs: 90_000 });
-    expect(store.previewEstimate(file.id).cost).toBeCloseTo((90 / 3600) * 0.1);
+    // 13 分鐘的三分之一（取 15 秒的倍數）開始、三分鐘
+    expect(previewRange(file)).toEqual({ startMs: 255_000, endMs: 435_000 });
+    expect(store.previewEstimate(file.id).cost).toBeCloseTo((180 / 3600) * 0.1);
 
     const result = await store.runPreview(file.id);
-    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_split_chunk", { filePath: "/jobs/job1/chunk-000.wav", nearMs: 90_000 });
-    expect(result?.raw).toBe("試聽的一分半。");
-    expect(file.previewList).toHaveLength(1);
-    expect(file.spent.stt).toBeCloseTo((90 / 3600) * 0.1);
-    // 試聽過的一分半不再算錢
-    expect(store.estimate.reusedMs).toBe(90_000);
-    expect(store.estimate.stt).toBeCloseTo(((270 + 360) / 3600) * 0.1);
+    // 起點在第一段中間切開；終點 7:15 離第三段開頭 7:00 很近，用邊界；中間沒聲音的段不送
+    expect(splitCallList).toEqual([{ filePath: "/jobs/job1/chunk-000.wav", nearMs: 255_000 }]);
+    expect(sttCalls().map(([, args]) => args.filePath)).toEqual(["/jobs/job1/chunk-000b.wav"]);
+    expect(result).toMatchObject({ raw: "試聽。", startMs: 255_000, endMs: 7 * MINUTE });
+    expect(file.spent.stt).toBeCloseTo((105 / 3600) * 0.1);
+    expect(store.estimate.reusedMs).toBe(105_000);
+    expect(store.estimate.stt).toBeCloseTo(((255 + 360) / 3600) * 0.1);
 
     await store.startRun();
-    expect(sttCalls().filter(([, args]) => args.filePath === "/jobs/job1/chunk-000a.wav")).toHaveLength(1);
-    expect(rawTranscriptOf(file)).toBe("試聽的一分半。\n\n後面四分半。\n\n第三段。");
-    expect(file.parts[0].isFromPreview).toBe(true);
+    expect(sttCalls().filter(([, args]) => args.filePath === "/jobs/job1/chunk-000b.wav")).toHaveLength(1);
+    expect(rawTranscriptOf(file)).toBe("前面。\n\n試聽。\n\n第三段。");
+    expect(file.parts.find((part) => part.filePath.endsWith("chunk-000b.wav"))?.isFromPreview).toBe(true);
     expect(file.spent.stt).toBeCloseTo((12 / 60) * 0.1);
     expect(canPreview(file)).toBe(false);
   });
 
+  it("lets the user move the start and choose a longer length, cutting at both ends", async () => {
+    routeInvoke(
+      {
+        "/jobs/job1/chunk-000b.wav": "第一段後面。",
+        "/jobs/job1/chunk-002a.wav": "第三段前面。",
+      },
+      previewSplit,
+    );
+    const store = useForkLectureStore();
+    store.initModels();
+    const file = await addOne(store);
+    store.setPreviewRange(file.id, 12 * MINUTE, 3 * MINUTE);
+    expect(previewRange(file)).toEqual({ startMs: 10 * MINUTE, endMs: 13 * MINUTE });
+
+    store.setPreviewRange(file.id, 2 * MINUTE, 10 * MINUTE);
+    expect(previewRange(file)).toEqual({ startMs: 2 * MINUTE, endMs: 12 * MINUTE });
+    expect(store.previewEstimate(file.id).cost).toBeCloseTo((600 / 3600) * 0.1);
+    const result = await store.runPreview(file.id);
+    expect(splitCallList).toEqual([
+      { filePath: "/jobs/job1/chunk-000.wav", nearMs: 2 * MINUTE },
+      { filePath: "/jobs/job1/chunk-002.wav", nearMs: 5 * MINUTE },
+    ]);
+    expect(result).toMatchObject({ raw: "第一段後面。\n\n第三段前面。", startMs: 2 * MINUTE, endMs: 12 * MINUTE });
+    // 試聽切的不算進失敗重切的次數
+    expect(file.parts.every((part) => part.splitDepth === 0)).toBe(true);
+    expect(store.estimate.reusedMs).toBe(9 * MINUTE);
+  });
+
   it("previews cleanup too, and changing only the cleanup model does not resend the speech", async () => {
-    routeInvoke({ "/jobs/job1/chunk-000a.wav": "嗯那個今天講特徵值。" }, previewSplit);
+    routeInvoke({ "/jobs/job1/chunk-000b.wav": "嗯那個今天講特徵值。" }, previewSplit);
     enhanceTextMock.mockImplementation(async () => ({ text: "今天講特徵值。", usage: { promptTokens: 500, completionTokens: 20, totalTokens: 520 } }));
     const store = useForkLectureStore();
     store.initModels();
@@ -749,8 +801,8 @@ describe("useForkLectureStore: preview", () => {
   it("sends the excerpt again when the full run uses a different speech model", async () => {
     routeInvoke(
       {
-        "/jobs/job1/chunk-000a.wav": "片段。",
-        "/jobs/job1/chunk-000b.wav": "後面。",
+        "/jobs/job1/chunk-000a.wav": "前面。",
+        "/jobs/job1/chunk-000b.wav": "片段。",
         "/jobs/job1/chunk-002.wav": "第三段。",
       },
       previewSplit,
@@ -762,12 +814,50 @@ describe("useForkLectureStore: preview", () => {
     store.setSttModel("whisper-large-v3");
     expect(store.estimate.reusedMs).toBe(0);
     await store.startRun();
-    const excerptCalls = sttCalls().filter(([, args]) => args.filePath === "/jobs/job1/chunk-000a.wav");
+    const excerptCalls = sttCalls().filter(([, args]) => args.filePath === "/jobs/job1/chunk-000b.wav");
     expect(excerptCalls.map(([, args]) => args.modelId)).toEqual([MAI, "whisper-large-v3"]);
-    expect(file.parts[0].isFromPreview).toBe(false);
+    expect(file.parts.some((part) => part.isFromPreview)).toBe(false);
   });
 
-  it("uses a short part whole for the preview without cutting it", async () => {
+  it("retries a preview after a network error, and shows the raw error when it keeps failing", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    routeInvoke(
+      {
+        "/jobs/job1/chunk-000b.wav": () => {
+          calls += 1;
+          if (calls === 1) throw "Groq API request failed: error sending request";
+          return transcription("第二次成功。");
+        },
+      },
+      previewSplit,
+    );
+    const store = useForkLectureStore();
+    store.initModels();
+    const file = await addOne(store);
+    const running = store.runPreview(file.id);
+    await vi.runAllTimersAsync();
+    expect((await running)?.raw).toBe("第二次成功。");
+
+    routeInvoke(
+      {
+        "/jobs/job1/chunk-000b.wav": () => {
+          throw "Groq API request failed: request timed out after 165 s";
+        },
+      },
+      previewSplit,
+    );
+    store.setSttModel("whisper-large-v3");
+    const failing = store.runPreview(file.id);
+    await vi.runAllTimersAsync();
+    expect(await failing).toBeNull();
+    // 逾時不說成網路斷線；原始訊息也給使用者看
+    expect(file.previewError).toBe(i18n.global.t("forkLecture.errors.sttTimeout"));
+    expect(file.previewErrorDetail).toContain("timed out after 165 s");
+    expect(sttCalls().filter(([, args]) => args.modelId === "whisper-large-v3")).toHaveLength(3);
+  });
+
+  it("uses a short recording whole for the preview without cutting it", async () => {
     invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
       if (command === "fork_lecture_prepare") {
         return {
@@ -784,9 +874,10 @@ describe("useForkLectureStore: preview", () => {
     const store = useForkLectureStore();
     store.initModels();
     const file = await addOne(store, "/short.m4a");
+    expect(previewRange(file)).toEqual({ startMs: 0, endMs: 100_000 });
     await store.runPreview(file.id);
     expect(invokeMock.mock.calls.some(([command]) => command === "fork_lecture_split_chunk")).toBe(false);
-    expect(file.previewPartId).toBe(file.parts[0].id);
+    expect(file.previewList[0].partTextList.map((item) => item.partId)).toEqual([file.parts[0].id]);
     expect(store.estimate.fileCount).toBe(1);
     expect(store.estimate.stt).toBe(0);
   });

@@ -323,30 +323,57 @@ export function tailOf(text: string, maxChars = POLISH_CONTEXT_CHARS): string {
 
 // ── 試聽 ──
 
-/** 試聽長度：約一分半，夠聽出專有名詞有沒有轉對，費用不到一美分 */
-export const PREVIEW_EXCERPT_MS = 90_000;
-/** 段落比這長才切出試聽片段；短的整段拿來試聽 */
-export const PREVIEW_MIN_SPLIT_MS = 120_000;
-/** 開頭常是閒聊或還沒開麥克風：從錄音約三分之一處取 */
+/** 試聽可選的長度；預設三分鐘，夠聽出專有名詞有沒有轉對，又只花幾分錢 */
+export const PREVIEW_LENGTH_OPTIONS_MS = [90_000, 180_000, 300_000, 600_000] as const;
+export const PREVIEW_DEFAULT_LENGTH_MS = 180_000;
+/** 開頭常是閒聊或還沒開麥克風：預設從錄音約三分之一處取 */
 export const PREVIEW_POSITION = 1 / 3;
+/** 拖動起點的單位 */
+export const PREVIEW_START_STEP_MS = 15_000;
+/** 起點或終點離段的邊界這麼近，就直接用邊界，不再切出一小段 */
+export const PREVIEW_EDGE_MS = 20_000;
 
-/**
- * 選試聽用的段：包含錄音三分之一處、要送出的那段；那段沒聲音就找最近的一段。
- * 回傳 partList 裡的索引，沒有能送的段回傳 -1。
- */
-export function choosePreviewPartIndex(partList: TranscriptPart[], durationMs: number): number {
-  const target = durationMs * PREVIEW_POSITION;
-  let bestIndex = -1;
-  let bestDistance = Infinity;
-  partList.forEach((part, index) => {
-    if (part.status === "skipped") return;
-    const distance = target < part.startMs ? part.startMs - target : target > part.endMs ? target - part.endMs : 0;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      bestIndex = index;
-    }
-  });
-  return bestIndex;
+function roundToStep(ms: number): number {
+  return Math.round(ms / PREVIEW_START_STEP_MS) * PREVIEW_START_STEP_MS;
+}
+
+/** 試聽範圍：起點沒選過用三分之一處；終點不超過錄音結尾，錄音比長度短就從頭開始 */
+export function clampPreviewRange(
+  durationMs: number,
+  startMs: number | null,
+  lengthMs: number,
+): { startMs: number; endMs: number } {
+  const length = Math.min(lengthMs, durationMs);
+  const latestStart = Math.max(0, durationMs - length);
+  const wanted = startMs ?? roundToStep(durationMs * PREVIEW_POSITION);
+  const start = Math.min(Math.max(0, wanted), latestStart);
+  return { startMs: start, endMs: start + length };
+}
+
+/** 範圍的一端落在哪裡：靠近段的邊界就用邊界（edge），否則要在那段裡面切一刀（cut，offsetMs 從段開頭算） */
+export type PreviewBoundary =
+  | { kind: "edge"; ms: number }
+  | { kind: "cut"; partIndex: number; offsetMs: number };
+
+export function previewBoundary(partList: TranscriptPart[], ms: number): PreviewBoundary {
+  const index = partList.findIndex((part) => part.startMs <= ms && ms < part.endMs);
+  if (index < 0) {
+    const last = partList[partList.length - 1];
+    return { kind: "edge", ms: last ? Math.min(ms, last.endMs) : ms };
+  }
+  const part = partList[index];
+  // 沒聲音的段不送，切它沒有意義：用比較近的那個邊界
+  if (part.status === "skipped") {
+    return { kind: "edge", ms: ms - part.startMs <= part.endMs - ms ? part.startMs : part.endMs };
+  }
+  if (ms - part.startMs <= PREVIEW_EDGE_MS) return { kind: "edge", ms: part.startMs };
+  if (part.endMs - ms <= PREVIEW_EDGE_MS) return { kind: "edge", ms: part.endMs };
+  return { kind: "cut", partIndex: index, offsetMs: ms - part.startMs };
+}
+
+/** 切好以後，整段落在範圍內、要送出的段（沒聲音的段不送） */
+export function partsInRange<T extends TranscriptPart>(partList: T[], startMs: number, endMs: number): T[] {
+  return partList.filter((part) => part.startMs >= startMs && part.endMs <= endMs && part.status !== "skipped");
 }
 
 // ── 費用確認 ──

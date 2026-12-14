@@ -343,6 +343,9 @@ async function handleExportAll() {
           >
             <span class="min-w-0">
               <template v-if="lecture.runErrorModelId">{{ lecture.modelDisplayName(lecture.runErrorModelId) }}：</template>{{ lecture.runError }}
+              <span v-if="lecture.runErrorDetail" class="mt-0.5 block text-xs break-all opacity-80 select-text">
+                {{ $t("forkLecture.errorDetail", { detail: lecture.runErrorDetail }) }}
+              </span>
             </span>
             <Button variant="outline" size="sm" class="shrink-0" @click="router.push('/settings')">
               <Settings class="mr-1 h-4 w-4" />{{ $t("forkLecture.openSettings") }}

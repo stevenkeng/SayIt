@@ -835,8 +835,8 @@
     "cancel": "Cancel",
     "confirmStart": "Start",
     "previewTitle": "Preview: {name}",
-    "previewRange": "{start}–{end}.",
-    "previewDescription": "Transcribe a short excerpt from one third into the recording with the current settings, and check the quality before you pay for the whole file. If the full run uses the same speech model, it reuses this excerpt and does not charge for its speech again. A model changed here changes the settings for all files.",
+    "previewRange": "{start}–{end}",
+    "previewDescription": "Transcribe a part you choose with the current settings, and check the quality before you pay for the whole file. If the full run uses the same speech model, it reuses this part and does not charge for its speech again. A model changed here changes the settings for all files.",
     "previewRun": "Preview this excerpt (about {amount})",
     "previewRunCached": "Already previewed with these settings",
     "previewResults": "Preview results",
@@ -876,7 +876,8 @@
       "prepareFailed": "Could not read the audio: {detail}",
       "splitFailed": "Could not split the part: {detail}",
       "exportFailed": "Export failed: {detail}",
-      "tooManySameName": "Too many files with the same name: {name}"
+      "tooManySameName": "Too many files with the same name: {name}",
+      "sttTimeout": "No response in time (timeout)."
     },
     "nothingToRun": "Everything is transcribed. Add files to transcribe more, or open a result with View.",
     "resultMeta": "{duration}, spent {amount}",
@@ -885,6 +886,12 @@
     "confirmModels": "Speech: {stt}. Cleanup: {llm}.",
     "polishStartCost": "Start cleanup (about {amount})",
     "polishAgainCost": "Clean up again (about {amount})",
-    "polishModelNote": "Cleaning up again uses the current setting: {model}."
+    "polishModelNote": "Cleaning up again uses the current setting: {model}.",
+    "previewStartLabel": "Start at",
+    "previewLengthLabel": "Length",
+    "previewLengthOption": "{minutes} min",
+    "previewActualRange": "Sent {start}–{end}: the start and end move to a quiet point nearby, so no sentence is cut.",
+    "previewSilent": "This part has no sound. Choose another part.",
+    "errorDetail": "Details: {detail}"
   }
 }

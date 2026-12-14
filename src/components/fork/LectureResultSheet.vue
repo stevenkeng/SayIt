@@ -49,6 +49,12 @@ const shownText = computed(() => {
   if (!file.value) return "";
   return activeTab.value === "raw" ? rawTranscriptOf(file.value) : polishedTranscriptOf(file.value);
 });
+/** 最後一個失敗段的原始訊息：給使用者找原因 */
+const lastFailure = computed(() => {
+  const failed = file.value?.parts.filter((part) => part.status === "failed" && part.errorDetail) ?? [];
+  const last = failed[failed.length - 1];
+  return last ? `${last.errorMessage}（${last.errorDetail}）` : "";
+});
 const polishCost = computed(() => (props.fileId ? lecture.polishEstimate(props.fileId) : 0));
 const canCopy = computed(() => activeTab.value === "raw" || (!!file.value && isPolishFinished(file.value)));
 
@@ -136,9 +142,12 @@ async function handlePolish(mode: "restart" | "resume") {
       </div>
 
       <div class="space-y-1 px-4 pt-3 text-sm empty:hidden">
-        <p v-if="missingCount > 0 && activeTab === 'raw'" class="text-warning">
-          {{ $t("forkLecture.transcriptIncomplete", { count: missingCount }) }}
-        </p>
+        <template v-if="missingCount > 0 && activeTab === 'raw'">
+          <p class="text-warning">{{ $t("forkLecture.transcriptIncomplete", { count: missingCount }) }}</p>
+          <p v-if="lastFailure" class="text-xs break-all text-muted-foreground select-text">
+            {{ $t("forkLecture.errorDetail", { detail: lastFailure }) }}
+          </p>
+        </template>
         <template v-if="activeTab === 'polished'">
           <p v-if="isPolishingThis" class="flex items-center gap-2 text-muted-foreground tabular-nums">
             <Loader2 class="h-4 w-4 animate-spin" />{{ $t("forkLecture.polishing", { done: polish.done, total: polish.total }) }}
