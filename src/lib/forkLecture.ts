@@ -320,3 +320,57 @@ export function exportBaseName(sourcePath: string): string {
 export function tailOf(text: string, maxChars = POLISH_CONTEXT_CHARS): string {
   return text.length <= maxChars ? text : text.slice(text.length - maxChars);
 }
+
+// ── 試聽 ──
+
+/** 試聽長度：約一分半，夠聽出專有名詞有沒有轉對，費用不到一美分 */
+export const PREVIEW_EXCERPT_MS = 90_000;
+/** 段落比這長才切出試聽片段；短的整段拿來試聽 */
+export const PREVIEW_MIN_SPLIT_MS = 120_000;
+/** 開頭常是閒聊或還沒開麥克風：從錄音約三分之一處取 */
+export const PREVIEW_POSITION = 1 / 3;
+
+/**
+ * 選試聽用的段：包含錄音三分之一處、要送出的那段；那段沒聲音就找最近的一段。
+ * 回傳 partList 裡的索引，沒有能送的段回傳 -1。
+ */
+export function choosePreviewPartIndex(partList: TranscriptPart[], durationMs: number): number {
+  const target = durationMs * PREVIEW_POSITION;
+  let bestIndex = -1;
+  let bestDistance = Infinity;
+  partList.forEach((part, index) => {
+    if (part.status === "skipped") return;
+    const distance = target < part.startMs ? part.startMs - target : target > part.endMs ? target - part.endMs : 0;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestIndex = index;
+    }
+  });
+  return bestIndex;
+}
+
+// ── 費用確認 ──
+
+/** 預估超過這個金額（或價格未知）就先問一次再開始 */
+export const COST_CONFIRM_USD = 0.5;
+
+export function needsCostConfirmation(total: number, hasUnknownPrice: boolean): boolean {
+  return hasUnknownPrice || total >= COST_CONFIRM_USD;
+}
+
+// ── 全部匯出 ──
+
+/** 同名檔案已經存在時的下一個候選名稱：講義.md → 講義 (2).md */
+export function numberedFileName(fileName: string, attempt: number): string {
+  if (attempt <= 1) return fileName;
+  const match = fileName.match(/^(.*?)(\.[^.]+)?$/);
+  const stem = match?.[1] ?? fileName;
+  const extension = match?.[2] ?? "";
+  return `${stem} (${attempt})${extension}`;
+}
+
+/** 選的資料夾＋檔名；資料夾路徑用的分隔符號跟著它自己（macOS「/」、Windows「\」） */
+export function joinPath(directory: string, fileName: string): string {
+  const separator = directory.includes("\\") && !directory.includes("/") ? "\\" : "/";
+  return directory.endsWith(separator) ? `${directory}${fileName}` : `${directory}${separator}${fileName}`;
+}

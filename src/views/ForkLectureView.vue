@@ -1,24 +1,51 @@
 <script setup lang="ts">
 // Fork：上課錄音檔轉錄。狀態與流程在 stores/useForkLectureStore.ts。
+// 版面：檔案清單（每列狀態、費用、試聽／查看）→ 共用設定＋預估費用＋開始；結果在右側面板，試聽在對話框。
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Copy, Download, FileAudio, Loader2, RotateCcw, Sparkles, Square, Trash2, Play } from "lucide-vue-next";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useRouter } from "vue-router";
+import { Download, FileAudio, Loader2, Play, Plus, RotateCcw, ScanText, Settings, Square, Trash2, X } from "lucide-vue-next";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useForkLectureStore } from "../stores/useForkLectureStore";
-import type { CompareModelOption, CompareModelPrice } from "../stores/useForkModelCompareStore";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import LectureSettingsFields from "../components/fork/LectureSettingsFields.vue";
+import LecturePreviewDialog from "../components/fork/LecturePreviewDialog.vue";
+import LectureResultSheet from "../components/fork/LectureResultSheet.vue";
+import LectureRowStatus, { type LectureRowStatusValue as RowStatus } from "../components/fork/LectureRowStatus.vue";
+import {
+  canPreview,
+  fileProgress,
+  hasTranscript,
+  isPolishFinished,
+  isTranscriptComplete,
+  polishProgress,
+  spentTotal,
+  useForkLectureStore,
+  type LectureFile,
+} from "../stores/useForkLectureStore";
+import { useLectureFormat } from "../composables/useLectureFormat";
 import { useFeedbackMessage } from "../composables/useFeedbackMessage";
 
 const { t } = useI18n();
+const router = useRouter();
 const lecture = useForkLectureStore();
 const feedback = useFeedbackMessage();
-const activeTab = ref<"raw" | "polished">("raw");
+const { clock, money } = useLectureFormat();
+
+const previewFileId = ref<string | null>(null);
+const resultFileId = ref<string | null>(null);
+const isConfirmOpen = ref(false);
+const wasStopped = ref(false);
 
 // 設定（含金鑰）在主視窗掛載之後才載入：哪些模型有金鑰一改變就重新預選；使用者選過的模型存在 localStorage，不會被換掉
 watch(
@@ -27,87 +54,118 @@ watch(
   { immediate: true },
 );
 
-const fileName = computed(() => lecture.sourcePath.split(/[\\/]/).pop() ?? "");
-const isBusy = computed(() => lecture.isPreparing || lecture.isTranscribing || lecture.isPolishing);
-
-function clock(ms: number): string {
-  const totalSeconds = Math.floor(ms / 1000);
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
-}
-
-function formatPrice(price: number): string {
-  return price < 0.01 ? "0.01" : price.toFixed(2);
-}
-
-function priceText(price: CompareModelPrice | null): string {
-  if (!price) return t("forkCompare.priceUnknown");
-  if ("perHour" in price) return t("forkCompare.perHour", { price: formatPrice(price.perHour) });
-  return t("forkCompare.perMillionTokens", {
-    input: formatPrice(price.inputPerMillion),
-    output: formatPrice(price.outputPerMillion),
-  });
-}
-
-function optionLabel(option: CompareModelOption): string {
-  return option.displayName;
-}
-
-/** null＝價格未知 */
-function money(cost: number | null): string {
-  if (cost === null) return t("forkCompare.priceUnknown");
-  if (cost === 0) return "US$0";
-  return cost < 0.01 ? "< US$0.01" : `US$${cost.toFixed(2)}`;
-}
-
-const estimateTotal = computed(() => {
-  const { stt, polish } = lecture.estimate;
-  return (stt ?? 0) + (polish ?? 0);
-});
-const estimateHasUnknown = computed(() => lecture.estimate.stt === null || lecture.estimate.polish === null);
-
-const actualTotal = computed(() => (lecture.actualCost.stt ?? 0) + (lecture.actualCost.polish ?? 0));
-const actualHasUnknown = computed(() => lecture.actualCost.stt === null || lecture.actualCost.polish === null);
-const hasActualCost = computed(
-  () => lecture.transcribeProgress.done > 0 || lecture.segmentList.some((segment) => segment.status !== "queued"),
-);
-
-const prepareText = computed(() => {
-  const progress = lecture.prepareProgress;
-  if (!progress) return t("forkLecture.preparingNoTotal", { processed: "0:00" });
-  if (progress.stage === "converting") return t("forkLecture.converting");
-  return progress.totalMs
-    ? t("forkLecture.preparing", { processed: clock(progress.processedMs), total: clock(progress.totalMs) })
-    : t("forkLecture.preparingNoTotal", { processed: clock(progress.processedMs) });
-});
-
+const hasFiles = computed(() => lecture.fileList.length > 0);
+const firstPreviewable = computed(() => lecture.fileList.find((file) => canPreview(file)) ?? null);
 const canStart = computed(
-  () =>
-    !!lecture.prepared &&
-    !isBusy.value &&
-    lecture.sttModelId !== "" &&
-    lecture.partList.some((part) => part.status === "queued" || part.status === "failed"),
+  () => !lecture.isRunning && !lecture.isDecoding && lecture.sttModelId !== "" && lecture.estimate.fileCount > 0,
 );
 
-const wasStopped = computed(
+/** 只剩失敗的段要重送（沒有其他沒開始的檔案）：按鈕寫「重送」 */
+const isOnlyRetry = computed(
   () =>
-    !isBusy.value &&
-    lecture.transcribeProgress.done > 0 &&
-    lecture.partList.some((part) => part.status === "queued") &&
-    !lecture.transcribeError,
+    lecture.failedPartCount > 0 &&
+    lecture.fileList.filter((file) => fileProgress(file).failed > 0).length === lecture.estimate.fileCount,
+);
+const hasNothingToRun = computed(() => !lecture.isRunning && !lecture.isDecoding && lecture.estimate.fileCount === 0);
+
+const hasNotes = computed(
+  () =>
+    !!lecture.runError ||
+    wasStopped.value ||
+    !!feedback.message.value ||
+    (!hasNothingToRun.value &&
+      (lecture.estimate.reusedMs > 0 || lecture.isPolishEnabled || lecture.estimate.hasUnknownPrice || lecture.estimate.polishWillThink)),
 );
 
-const polishCanResume = computed(
-  () =>
-    !isBusy.value &&
-    lecture.segmentList.length > 0 &&
-    lecture.segmentList.some((segment) => segment.status === "queued" || segment.status === "fallback"),
-);
+const previewFirstLabel = computed(() => {
+  const file = firstPreviewable.value;
+  if (!file) return "";
+  return t("forkLecture.previewFirst", { amount: money(lecture.previewEstimate(file.id).cost) });
+});
 
-async function run(action: () => Promise<unknown>) {
+const startLabel = computed(() => {
+  const amount = money(lecture.estimate.hasUnknownPrice ? null : lecture.estimate.total);
+  if (isOnlyRetry.value) return t("forkLecture.retryFailed", { count: lecture.failedPartCount, amount });
+  if (lecture.estimate.fileCount > 1) return t("forkLecture.startMany", { count: lecture.estimate.fileCount, amount });
+  return t("forkLecture.startOne", { amount });
+});
+
+const runText = computed(() => {
+  const state = lecture.runState;
+  if (!state) return "";
+  if (state.phase === "preview") return t("forkLecture.runPreviewing");
+  const file = lecture.findFile(state.fileId);
+  if (!file) return "";
+  const progress = state.phase === "polish" ? polishProgress(file) : fileProgress(file);
+  return t(state.phase === "polish" ? "forkLecture.runPolishing" : "forkLecture.runTranscribing", {
+    number: state.fileNumber,
+    total: state.fileCount,
+    done: progress.done,
+    parts: progress.total,
+  });
+});
+
+
+function rowStatus(file: LectureFile): RowStatus {
+  if (file.status === "waiting") return { text: t("forkLecture.statusWaiting"), kind: "muted" };
+  if (file.status === "decoding") {
+    const progress = file.prepareProgress;
+    if (progress?.stage === "converting") return { text: t("forkLecture.statusConverting"), kind: "busy" };
+    if (progress?.totalMs) {
+      const percent = Math.min(99, Math.floor((progress.processedMs / progress.totalMs) * 100));
+      return { text: t("forkLecture.statusDecoding", { percent }), kind: "busy" };
+    }
+    return { text: t("forkLecture.statusDecodingNoTotal", { processed: clock(progress?.processedMs ?? 0) }), kind: "busy" };
+  }
+  if (file.status === "error") return { text: t("forkLecture.statusError"), kind: "failed" };
+
+  const state = lecture.runState;
+  if (state?.fileId === file.id) {
+    if (state.phase === "preview") return { text: t("forkLecture.statusPreviewing"), kind: "busy" };
+    const progress = state.phase === "polish" ? polishProgress(file) : fileProgress(file);
+    const key = state.phase === "polish" ? "forkLecture.statusPolishing" : "forkLecture.statusTranscribing";
+    return { text: t(key, { done: progress.done, total: progress.total }), kind: "busy" };
+  }
+
+  const progress = fileProgress(file);
+  if (progress.failed > 0) return { text: t("forkLecture.statusFailed", { count: progress.failed }), kind: "failed" };
+  if (isTranscriptComplete(file)) {
+    const polish = polishProgress(file);
+    if (isPolishFinished(file) && polish.fallback > 0) {
+      return { text: t("forkLecture.statusPolishFallback", { count: polish.fallback }), kind: "warning" };
+    }
+    if (isPolishFinished(file) || file.segments.length === 0) return { text: t("forkLecture.statusDone"), kind: "done" };
+    return { text: t("forkLecture.statusPolishPartial", { done: polish.done, total: polish.total }), kind: "muted" };
+  }
+  if (hasTranscript(file)) return { text: t("forkLecture.statusPartial", { done: progress.done, total: progress.total }), kind: "muted" };
+  if (lecture.isRunning && state?.phase !== "preview") return { text: t("forkLecture.statusQueued"), kind: "muted" };
+  if (file.previewList.length > 0) return { text: t("forkLecture.statusPreviewed"), kind: "muted" };
+  return { text: t("forkLecture.statusReady"), kind: "muted" };
+}
+
+/** 費用欄：已經花的和還要花的分開寫，不混在一起 */
+function rowCost(file: LectureFile): { spent: string; estimate: string } {
+  if (file.status !== "ready") return { spent: "", estimate: "" };
+  const remaining = lecture.fileEstimate(file.id);
+  const spent = spentTotal(file);
+  return {
+    spent: spent > 0 ? t("forkLecture.costSpent", { amount: money(spent) }) : "",
+    estimate:
+      remaining === null
+        ? t("forkLecture.costEstimate", { amount: money(null) })
+        : remaining > 0
+          ? t("forkLecture.costEstimate", { amount: money(remaining) })
+          : "",
+  };
+}
+
+function rowDetail(file: LectureFile): string {
+  if (file.prepareError) return file.prepareError;
+  if (!file.prepared) return "";
+  return t("forkLecture.fileInfo", { duration: clock(file.prepared.durationMs), count: fileProgress(file).total });
+}
+
+async function guarded(action: () => Promise<unknown>) {
   try {
     await action();
   } catch (error) {
@@ -115,310 +173,277 @@ async function run(action: () => Promise<unknown>) {
   }
 }
 
-async function handleCopy(kind: "raw" | "polished") {
-  await run(async () => {
-    await lecture.copyText(kind);
-    feedback.show("success", t("forkLecture.copied"));
+function handleStart() {
+  if (lecture.needsCostConfirm) {
+    isConfirmOpen.value = true;
+    return;
+  }
+  void runBatch();
+}
+
+async function runBatch() {
+  isConfirmOpen.value = false;
+  wasStopped.value = false;
+  await guarded(async () => {
+    const summary = await lecture.startRun();
+    if (!summary) return;
+    wasStopped.value = summary.stopped;
+    if (!summary.stopped && !summary.fatalMessage && summary.failedPartCount === 0) {
+      feedback.show("success", t("forkLecture.runFinished", { count: summary.doneCount }));
+    }
   });
 }
 
-async function handleExport(kind: "raw" | "polished") {
+function previewFirstFromConfirm() {
+  isConfirmOpen.value = false;
+  previewFileId.value = firstPreviewable.value?.id ?? null;
+}
+
+async function handleExportAll() {
   try {
-    const path = await lecture.exportText(kind);
-    if (path) feedback.show("success", t("forkLecture.exported", { path }));
+    const result = await lecture.exportAll();
+    if (result) feedback.show("success", t("forkLecture.exportedAll", { count: result.count, directory: result.directory }));
   } catch (error) {
     feedback.show("error", t("forkLecture.errors.exportFailed", { detail: error instanceof Error ? error.message : String(error) }));
   }
 }
-
-async function handleStartPolish() {
-  activeTab.value = "polished";
-  await run(() => lecture.startPolish());
-}
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl space-y-4 p-4 sm:p-6">
-    <p class="text-sm text-muted-foreground">{{ $t("forkLecture.description") }}</p>
+  <div class="mx-auto max-w-5xl space-y-6 p-6">
+    <div class="flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
+      <p v-if="hasFiles" class="min-w-0 flex-1 basis-60 text-sm text-muted-foreground">{{ $t("forkLecture.description") }}</p>
+      <div v-if="hasFiles" class="flex shrink-0 gap-2">
+        <Button v-if="lecture.transcribedFileCount > 0" variant="outline" size="sm" @click="handleExportAll">
+          <Download class="mr-1 h-4 w-4" />{{ $t("forkLecture.exportAll") }}
+        </Button>
+        <Button variant="outline" size="sm" data-testid="lecture-add" @click="guarded(() => lecture.pickFiles())">
+          <Plus class="mr-1 h-4 w-4" />{{ $t("forkLecture.addFiles") }}
+        </Button>
+      </div>
+    </div>
 
-    <!-- 音檔 -->
-    <Card>
-      <CardContent class="space-y-3 pt-6">
-        <div v-if="!lecture.sourcePath" class="flex flex-wrap items-center gap-3">
-          <Button data-testid="lecture-pick" @click="run(() => lecture.pickFile())">
-            <FileAudio class="mr-1 h-4 w-4" />{{ $t("forkLecture.pickFile") }}
-          </Button>
-        </div>
-
-        <div v-else class="flex flex-wrap items-start justify-between gap-3">
-          <div class="min-w-0 space-y-1">
-            <p class="truncate font-medium text-foreground" :title="lecture.sourcePath">{{ fileName }}</p>
-            <p v-if="lecture.isPreparing" class="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 class="h-4 w-4 animate-spin" />{{ prepareText }}
-            </p>
-            <p v-else-if="lecture.prepared" class="text-sm text-muted-foreground">
-              {{ $t("forkLecture.fileInfo", { duration: clock(lecture.prepared.durationMs), count: lecture.prepared.chunks.length }) }}
-            </p>
-            <p v-if="lecture.prepared?.isTruncated" class="text-sm text-warning">
-              {{ $t("forkLecture.truncated", { duration: clock(lecture.prepared.durationMs) }) }}
-            </p>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <Button v-if="lecture.isPreparing" variant="outline" size="sm" @click="run(() => lecture.cancelPrepare())">
-              {{ $t("forkLecture.cancel") }}
-            </Button>
-            <template v-else>
-              <Button variant="outline" size="sm" :disabled="isBusy" @click="run(() => lecture.pickFile())">
-                <FileAudio class="mr-1 h-4 w-4" />{{ $t("forkLecture.changeFile") }}
-              </Button>
-              <Button variant="ghost" size="sm" :disabled="isBusy" @click="run(() => lecture.clear())">
-                <Trash2 class="mr-1 h-4 w-4" />{{ $t("forkLecture.clear") }}
-              </Button>
-            </template>
-          </div>
-        </div>
-
-        <p v-if="lecture.prepareError" role="alert" class="text-sm text-destructive">{{ lecture.prepareError }}</p>
+    <!-- 還沒有檔案 -->
+    <Card v-if="!hasFiles">
+      <CardContent class="flex flex-col items-center gap-3 py-12 text-center">
+        <FileAudio class="h-8 w-8 text-muted-foreground" aria-hidden="true" />
+        <p class="text-base font-medium text-foreground">{{ $t("forkLecture.emptyTitle") }}</p>
+        <p class="max-w-md text-sm text-muted-foreground">{{ $t("forkLecture.emptyBody") }}</p>
+        <Button class="mt-2" data-testid="lecture-pick" @click="guarded(() => lecture.pickFiles())">
+          <FileAudio class="mr-1 h-4 w-4" />{{ $t("forkLecture.pickFiles") }}
+        </Button>
       </CardContent>
     </Card>
 
-    <!-- 模型與費用 -->
-    <Card v-if="lecture.prepared">
-      <CardContent class="space-y-5 pt-6">
-        <div class="grid gap-4 md:grid-cols-2">
-          <div class="space-y-2">
-            <Label for="lecture-stt-model">{{ $t("forkLecture.sttModel") }}</Label>
-            <Select
-              :model-value="lecture.sttModelId"
-              :disabled="isBusy"
-              @update:model-value="lecture.setSttModel(String($event))"
-            >
-              <SelectTrigger id="lecture-stt-model" class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem
-                  v-for="option in lecture.sttOptionList"
-                  :key="option.id"
-                  :value="option.id"
-                  :disabled="!option.hasKey"
-                >
-                  {{ optionLabel(option) }}
-                  <template #extra>
-                    <span class="ml-2 text-xs text-muted-foreground">
-                      {{ option.hasKey ? priceText(option.price) : $t("forkCompare.noKey") }}
-                    </span>
-                  </template>
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div class="space-y-2">
-            <div class="flex items-center gap-2">
-              <Switch
-                id="lecture-polish"
-                :model-value="lecture.isPolishEnabled"
-                :disabled="isBusy"
-                @update:model-value="lecture.setPolishEnabled(Boolean($event))"
-              />
-              <Label for="lecture-polish">{{ $t("forkLecture.polishToggle") }}</Label>
-            </div>
-            <p class="text-xs text-muted-foreground">{{ $t("forkLecture.polishHint") }}</p>
-          </div>
-        </div>
-
-        <div v-if="lecture.isPolishEnabled" class="grid gap-4 md:grid-cols-2">
-          <div class="space-y-2">
-            <Label for="lecture-llm-model">{{ $t("forkLecture.llmModel") }}</Label>
-            <Select
-              :model-value="lecture.llmModelId"
-              :disabled="isBusy"
-              @update:model-value="lecture.setLlmModel(String($event))"
-            >
-              <SelectTrigger id="lecture-llm-model" class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem
-                  v-for="option in lecture.llmOptionList"
-                  :key="option.id"
-                  :value="option.id"
-                  :disabled="!option.hasKey"
-                >
-                  {{ optionLabel(option) }}
-                  <template #extra>
-                    <span class="ml-2 text-xs text-muted-foreground">
-                      {{ option.hasKey ? priceText(option.price) : $t("forkCompare.noKey") }}
-                    </span>
-                  </template>
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div class="space-y-2">
-            <Label for="lecture-course">{{ $t("forkLecture.courseInfo") }}</Label>
-            <Textarea
-              id="lecture-course"
-              :model-value="lecture.courseInfo"
-              :placeholder="$t('forkLecture.courseInfoPlaceholder')"
-              :disabled="isBusy"
-              rows="2"
-              @update:model-value="lecture.setCourseInfo(String($event))"
-            />
-          </div>
-        </div>
-
-        <!-- 預估費用 -->
-        <div class="rounded-md border border-border bg-muted/40 p-3 text-sm" data-testid="lecture-estimate">
-          <p class="mb-2 font-medium text-foreground">{{ $t("forkLecture.estimateTitle") }}</p>
-          <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1">
-            <dt class="text-muted-foreground">{{ $t("forkLecture.estimateStt") }}</dt>
-            <dd class="text-right tabular-nums">{{ money(lecture.estimate.stt) }}</dd>
-            <template v-if="lecture.isPolishEnabled">
-              <dt class="text-muted-foreground">{{ $t("forkLecture.estimatePolish") }}</dt>
-              <dd class="text-right tabular-nums">{{ money(lecture.estimate.polish) }}</dd>
-            </template>
-            <dt class="font-medium">{{ $t("forkLecture.estimateTotal") }}</dt>
-            <dd class="text-right font-medium tabular-nums">{{ money(estimateTotal) }}</dd>
-          </dl>
-          <p v-if="lecture.isPolishEnabled" class="mt-2 text-xs text-muted-foreground">
-            {{ lecture.estimate.isFromTranscript ? $t("forkLecture.estimateFromTranscript") : $t("forkLecture.estimateFromDuration") }}
-          </p>
-          <p v-if="estimateHasUnknown" class="mt-1 text-xs text-muted-foreground">{{ $t("forkLecture.unknownPriceNote") }}</p>
-          <p v-if="lecture.estimate.polishWillThink" class="mt-1 text-xs text-warning">{{ $t("forkLecture.thinkingNote") }}</p>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-3">
-          <Button v-if="!lecture.isTranscribing" data-testid="lecture-start" :disabled="!canStart" @click="run(() => lecture.startTranscription())">
-            <template v-if="lecture.transcribeProgress.failed > 0">
-              <RotateCcw class="mr-1 h-4 w-4" />{{ $t("forkLecture.retryFailed", { count: lecture.transcribeProgress.failed }) }}
-            </template>
-            <template v-else>
-              <Play class="mr-1 h-4 w-4" />{{ $t("forkLecture.start") }}
-            </template>
+    <template v-else>
+      <!-- 檔案清單 -->
+      <Card class="gap-0 py-0">
+        <CardHeader class="flex flex-row items-center justify-between gap-2 px-4 py-2">
+          <CardTitle class="text-base">{{ $t("forkLecture.filesTitle", { count: lecture.fileList.length }) }}</CardTitle>
+          <Button variant="ghost" size="sm" :disabled="lecture.isRunning" @click="guarded(() => lecture.clearAll())">
+            <Trash2 class="mr-1 h-4 w-4" />{{ $t("forkLecture.clearAll") }}
           </Button>
-          <Button v-else variant="outline" @click="lecture.stop()">
-            <Square class="mr-1 h-4 w-4" />{{ $t("forkLecture.stop") }}
-          </Button>
+        </CardHeader>
+        <CardContent class="max-h-72 overflow-y-auto border-t border-border px-0">
+          <Table class="table-fixed" data-testid="lecture-files">
+            <TableHeader>
+              <TableRow>
+                <TableHead class="pl-4">{{ $t("forkLecture.colFile") }}</TableHead>
+                <TableHead class="hidden w-32 sm:table-cell">{{ $t("forkLecture.colStatus") }}</TableHead>
+                <TableHead class="hidden w-28 text-right sm:table-cell">{{ $t("forkLecture.colCost") }}</TableHead>
+                <TableHead class="w-32 pr-4 text-right"><span class="sr-only">{{ $t("forkLecture.colActions") }}</span></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow v-for="file in lecture.fileList" :key="file.id" :data-testid="`lecture-row-${file.id}`">
+                <TableCell class="py-2 pl-4">
+                  <p class="truncate font-medium text-foreground" :title="file.sourcePath">{{ file.name }}</p>
+                  <p
+                    class="truncate text-xs tabular-nums"
+                    :class="file.prepareError ? 'text-destructive' : 'text-muted-foreground'"
+                    :title="rowDetail(file)"
+                  >
+                    {{ rowDetail(file) }}
+                  </p>
+                  <p v-if="file.prepared?.isTruncated" class="truncate text-xs text-warning">
+                    {{ $t("forkLecture.truncated", { duration: clock(file.prepared.durationMs) }) }}
+                  </p>
+                  <!-- 窄畫面：狀態和費用放在檔名下面 -->
+                  <div class="mt-1 flex items-center gap-2 sm:hidden">
+                    <LectureRowStatus :status="rowStatus(file)" />
+                    <span class="text-xs tabular-nums text-muted-foreground">{{ rowCost(file).spent }} {{ rowCost(file).estimate }}</span>
+                  </div>
+                </TableCell>
+                <TableCell class="hidden py-2 sm:table-cell">
+                  <LectureRowStatus :status="rowStatus(file)" />
+                </TableCell>
+                <TableCell class="hidden py-2 text-right tabular-nums sm:table-cell">
+                  <p v-if="rowCost(file).spent" class="text-sm">{{ rowCost(file).spent }}</p>
+                  <p v-if="rowCost(file).estimate" :class="rowCost(file).spent ? 'text-xs text-muted-foreground' : 'text-sm'">
+                    {{ rowCost(file).estimate }}
+                  </p>
+                </TableCell>
+                <TableCell class="py-2 pr-4">
+                  <div class="flex items-center justify-end gap-1">
+                    <Button
+                      v-if="hasTranscript(file)"
+                      variant="ghost"
+                      size="sm"
+                      class="px-2"
+                      :data-testid="`lecture-view-${file.id}`"
+                      @click="resultFileId = file.id"
+                    >
+                      {{ $t("forkLecture.view") }}
+                    </Button>
+                    <Button
+                      v-else-if="canPreview(file)"
+                      variant="ghost"
+                      size="sm"
+                      :disabled="lecture.isRunning"
+                      class="px-2"
+                      :data-testid="`lecture-preview-${file.id}`"
+                      @click="previewFileId = file.id"
+                    >
+                      <ScanText class="mr-1 h-4 w-4" />{{ $t("forkLecture.preview") }}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      class="size-8"
+                      :aria-label="file.status === 'decoding' ? $t('forkLecture.cancelDecode') : $t('forkLecture.remove')"
+                      :title="file.status === 'decoding' ? $t('forkLecture.cancelDecode') : $t('forkLecture.remove')"
+                      :disabled="lecture.runState?.fileId === file.id"
+                      @click="guarded(() => lecture.removeFile(file.id))"
+                    >
+                      <X class="h-4 w-4" />
+                    </Button>
+                  </div>
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
 
-          <span v-if="lecture.isTranscribing" class="flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 class="h-4 w-4 animate-spin" />
-            {{ $t("forkLecture.transcribing", { done: lecture.transcribeProgress.done, total: lecture.transcribeProgress.total }) }}
-          </span>
-          <span
-            v-else-if="lecture.transcribeProgress.done === lecture.transcribeProgress.total && lecture.transcribeProgress.total > 0"
-            class="text-sm text-muted-foreground"
+      <!-- 共用設定、預估費用、開始 -->
+      <Card class="gap-0 py-0">
+        <CardHeader class="px-4 pt-4 pb-0">
+          <CardTitle class="text-base">{{ $t("forkLecture.settingsTitle") }}</CardTitle>
+        </CardHeader>
+        <CardContent class="px-4 py-4">
+          <LectureSettingsFields id-prefix="lecture" :disabled="lecture.isRunning" />
+        </CardContent>
+
+        <div v-if="hasNotes" class="space-y-2 border-t border-border px-4 py-3">
+          <div
+            v-if="lecture.runError"
+            role="alert"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            data-testid="lecture-run-error"
           >
-            {{ $t("forkLecture.transcribeDone", { total: lecture.transcribeProgress.total }) }}
-          </span>
-          <Badge v-if="lecture.transcribeProgress.failed > 0" variant="destructive">
-            {{ $t("forkLecture.failedCount", { count: lecture.transcribeProgress.failed }) }}
-          </Badge>
+            <span class="min-w-0">
+              <template v-if="lecture.runErrorModelId">{{ lecture.modelDisplayName(lecture.runErrorModelId) }}：</template>{{ lecture.runError }}
+            </span>
+            <Button variant="outline" size="sm" class="shrink-0" @click="router.push('/settings')">
+              <Settings class="mr-1 h-4 w-4" />{{ $t("forkLecture.openSettings") }}
+            </Button>
+          </div>
+          <p v-else-if="wasStopped" class="text-sm text-muted-foreground">{{ $t("forkLecture.stoppedNote") }}</p>
+          <p v-if="feedback.message.value" role="alert" class="text-sm text-destructive">{{ feedback.message.value }}</p>
+          <template v-if="!hasNothingToRun">
+            <p v-if="lecture.estimate.reusedMs > 0" class="text-xs text-muted-foreground">
+              {{ $t("forkLecture.estimateReused", { duration: clock(lecture.estimate.reusedMs) }) }}
+            </p>
+            <p v-if="lecture.isPolishEnabled" class="text-xs text-muted-foreground">{{ $t("forkLecture.estimateFromDuration") }}</p>
+            <p v-if="lecture.estimate.hasUnknownPrice" class="text-xs text-muted-foreground">{{ $t("forkLecture.unknownPriceNote") }}</p>
+            <p v-if="lecture.estimate.polishWillThink" class="text-xs text-warning">{{ $t("forkLecture.thinkingNote") }}</p>
+          </template>
         </div>
-        <p v-if="lecture.transcribeError" role="alert" class="text-sm text-destructive">{{ lecture.transcribeError }}</p>
-        <p v-else-if="wasStopped" class="text-sm text-muted-foreground">{{ $t("forkLecture.stoppedNote") }}</p>
-      </CardContent>
-    </Card>
 
-    <!-- 結果 -->
-    <Card v-if="lecture.hasTranscript">
-      <CardHeader class="pb-2">
-        <CardTitle class="text-base">{{ fileName }}</CardTitle>
-        <CardDescription v-if="hasActualCost" data-testid="lecture-actual">
-          {{ $t("forkLecture.actualTitle") }}：{{ money(actualTotal) }}
-          （{{ $t("forkLecture.estimateStt") }} {{ money(lecture.actualCost.stt) }}<template v-if="lecture.segmentList.length > 0">，{{ $t("forkLecture.estimatePolish") }} {{ money(lecture.actualCost.polish) }}</template>）
-          <span class="block text-xs">{{ $t("forkLecture.actualNote") }}</span>
-          <span v-if="actualHasUnknown" class="block text-xs">{{ $t("forkLecture.unknownPriceNote") }}</span>
-          <span v-if="lecture.actualCost.requestsWithoutUsage > 0" class="block text-xs">
-            {{ $t("forkLecture.actualMissingUsage", { count: lecture.actualCost.requestsWithoutUsage }) }}
-          </span>
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Tabs v-model="activeTab">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <TabsList>
-              <TabsTrigger value="raw">{{ $t("forkLecture.tabRaw") }}</TabsTrigger>
-              <TabsTrigger value="polished">{{ $t("forkLecture.tabPolished") }}</TabsTrigger>
-            </TabsList>
-            <div
-              v-if="activeTab === 'raw' || lecture.isPolishFinished"
-              class="flex flex-wrap gap-2"
-            >
-              <Button variant="outline" size="sm" @click="handleCopy(activeTab)">
-                <Copy class="mr-1 h-4 w-4" />{{ $t("forkLecture.copy") }}
-              </Button>
-              <Button variant="outline" size="sm" @click="handleExport(activeTab)">
-                <Download class="mr-1 h-4 w-4" />{{ $t("forkLecture.export") }}
-              </Button>
-            </div>
+        <!-- 預估與開始：捲動時固定在視窗底部，大批檔案也不用捲到最下面才看得到金額 -->
+        <div
+          class="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t border-border bg-card px-4 py-3"
+          data-testid="lecture-action-bar"
+        >
+          <p v-if="hasNothingToRun" class="text-sm text-muted-foreground" data-testid="lecture-nothing">
+            {{ $t("forkLecture.nothingToRun") }}
+          </p>
+          <div v-else class="min-w-0" data-testid="lecture-estimate">
+            <p class="text-sm font-medium tabular-nums">
+              {{ $t("forkLecture.estimateTotal") }} {{ money(lecture.estimate.hasUnknownPrice && lecture.estimate.total === 0 ? null : lecture.estimate.total) }}
+            </p>
+            <p class="text-xs text-muted-foreground tabular-nums">
+              {{ $t("forkLecture.estimateStt") }} {{ money(lecture.estimate.stt) }}<template v-if="lecture.isPolishEnabled">，{{ $t("forkLecture.estimatePolish") }} {{ money(lecture.estimate.polish) }}</template>
+            </p>
           </div>
 
-          <TabsContent value="raw" class="mt-3">
-            <Textarea
-              data-testid="lecture-raw"
-              :model-value="lecture.rawTranscript"
-              readonly
-              class="h-[60vh] min-h-64 resize-y overflow-auto text-sm leading-relaxed field-sizing-fixed"
-            />
-          </TabsContent>
-
-          <TabsContent value="polished" class="mt-3 space-y-3">
-            <div class="flex flex-wrap items-center gap-3">
-              <template v-if="lecture.isPolishing">
-                <Button variant="outline" size="sm" @click="lecture.stop()">
+          <div class="ml-auto flex flex-col items-end gap-1">
+            <div class="flex flex-wrap justify-end gap-2">
+              <template v-if="lecture.isRunning && lecture.runState?.phase !== 'preview'">
+                <span class="flex items-center gap-2 text-sm text-muted-foreground tabular-nums">
+                  <Loader2 class="h-4 w-4 animate-spin" aria-hidden="true" />{{ runText }}
+                </span>
+                <Button variant="outline" @click="lecture.stop()">
                   <Square class="mr-1 h-4 w-4" />{{ $t("forkLecture.stop") }}
                 </Button>
-                <span class="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 class="h-4 w-4 animate-spin" />
-                  {{ $t("forkLecture.polishing", { done: lecture.polishProgress.done, total: lecture.polishProgress.total }) }}
-                </span>
               </template>
               <template v-else>
                 <Button
-                  size="sm"
-                  :variant="lecture.segmentList.length === 0 ? 'default' : 'outline'"
-                  :disabled="isBusy || !lecture.isPolishEnabled"
-                  data-testid="lecture-polish-start"
-                  @click="handleStartPolish"
+                  v-if="firstPreviewable"
+                  variant="outline"
+                  :disabled="lecture.isRunning"
+                  :title="firstPreviewable.name"
+                  data-testid="lecture-preview-first"
+                  @click="previewFileId = firstPreviewable.id"
                 >
-                  <Sparkles class="mr-1 h-4 w-4" />
-                  {{ lecture.segmentList.length === 0 ? $t("forkLecture.polishStart") : $t("forkLecture.polishAgain") }}
+                  <ScanText class="mr-1 h-4 w-4" />{{ previewFirstLabel }}
                 </Button>
-                <Button v-if="polishCanResume" variant="outline" size="sm" @click="run(() => lecture.resumePolish())">
-                  <RotateCcw class="mr-1 h-4 w-4" />{{ $t("forkLecture.polishResume") }}
+                <Button v-if="!hasNothingToRun" data-testid="lecture-start" :disabled="!canStart" @click="handleStart">
+                  <RotateCcw v-if="isOnlyRetry" class="mr-1 h-4 w-4" />
+                  <Play v-else class="mr-1 h-4 w-4" />
+                  {{ startLabel }}
                 </Button>
-                <span v-if="!lecture.isPolishEnabled" class="text-xs text-muted-foreground">{{ $t("forkLecture.polishHint") }}</span>
-                <span v-else-if="lecture.isPolishFinished" class="text-sm text-muted-foreground">{{ $t("forkLecture.polishDone") }}</span>
               </template>
             </div>
-            <p v-if="lecture.polishError" role="alert" class="text-sm text-destructive">{{ lecture.polishError }}</p>
-            <p v-if="lecture.polishProgress.fallback > 0" class="text-sm text-warning">
-              {{ $t("forkLecture.polishFallback", { count: lecture.polishProgress.fallback }) }}
-            </p>
-            <Textarea
-              v-if="lecture.segmentList.length > 0"
-              data-testid="lecture-polished"
-              :model-value="lecture.polishedTranscript"
-              readonly
-              class="h-[60vh] min-h-64 resize-y overflow-auto text-sm leading-relaxed field-sizing-fixed"
-            />
-            <p v-else class="text-sm text-muted-foreground">{{ $t("forkLecture.polishNotYet") }}</p>
-          </TabsContent>
-        </Tabs>
-      </CardContent>
-    </Card>
+            <p v-if="lecture.isDecoding" class="text-xs text-muted-foreground">{{ $t("forkLecture.decodingWait") }}</p>
+          </div>
+        </div>
+      </Card>
+    </template>
 
-    <transition name="fade">
-      <p
-        v-if="feedback.message.value !== ''"
-        role="status"
-        class="text-sm"
-        :class="feedback.type.value === 'error' ? 'text-destructive' : 'text-muted-foreground'"
-      >
-        {{ feedback.message.value }}
-      </p>
-    </transition>
+    <LecturePreviewDialog :file-id="previewFileId" @close="previewFileId = null" />
+    <LectureResultSheet :file-id="resultFileId" @close="resultFileId = null" />
+
+    <AlertDialog :open="isConfirmOpen" @update:open="isConfirmOpen = $event">
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{{ $t("forkLecture.confirmTitle") }}</AlertDialogTitle>
+          <AlertDialogDescription class="space-y-2">
+            <span class="block tabular-nums">
+              {{ $t("forkLecture.confirmBody", {
+                count: lecture.estimate.fileCount,
+                duration: clock(lecture.estimate.durationMs),
+                amount: money(lecture.estimate.total),
+              }) }}
+            </span>
+            <span class="block">
+              {{ $t("forkLecture.confirmModels", {
+                stt: lecture.modelDisplayName(lecture.sttModelId),
+                llm: lecture.isPolishEnabled ? lecture.modelDisplayName(lecture.llmModelId) : $t("forkLecture.polishOff"),
+              }) }}
+            </span>
+            <span v-if="lecture.estimate.hasUnknownPrice" class="block">{{ $t("forkLecture.confirmUnknown") }}</span>
+            <span v-if="firstPreviewable" class="block">{{ $t("forkLecture.confirmPreviewHint") }}</span>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{{ $t("forkLecture.cancel") }}</AlertDialogCancel>
+          <Button v-if="firstPreviewable" variant="outline" @click="previewFirstFromConfirm">
+            <ScanText class="mr-1 h-4 w-4" />{{ previewFirstLabel }}
+          </Button>
+          <AlertDialogAction data-testid="lecture-confirm-start" @click="runBatch">{{ $t("forkLecture.confirmStart") }}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </div>
 </template>

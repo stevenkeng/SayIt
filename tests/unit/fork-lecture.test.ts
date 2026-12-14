@@ -5,6 +5,7 @@ import {
   buildLecturePolishInput,
   buildLecturePolishPrompt,
   buildRawTranscript,
+  choosePreviewPartIndex,
   classifyPolishError,
   classifySttError,
   cleanPolishOutput,
@@ -14,6 +15,9 @@ import {
   exportBaseName,
   formatClock,
   isPolishLengthPlausible,
+  joinPath,
+  needsCostConfirmation,
+  numberedFileName,
   scriptRuleFor,
   splitForPolish,
   type LecturePrepared,
@@ -58,7 +62,18 @@ vi.mock("../../src/lib/enhancer", async (importOriginal) => ({
   enhanceText: (...args: unknown[]) => enhanceTextMock(...args),
 }));
 
-const { useForkLectureStore, prepareErrorMessage, PREFERRED_LECTURE_STT_MODEL_ID } = await import(
+const {
+  useForkLectureStore,
+  prepareErrorMessage,
+  PREFERRED_LECTURE_STT_MODEL_ID,
+  canPreview,
+  fileProgress,
+  isPolishFinished,
+  polishedTranscriptOf,
+  polishProgress,
+  previewRange,
+  rawTranscriptOf,
+} = await import(
   "../../src/stores/useForkLectureStore"
 );
 
@@ -84,18 +99,24 @@ const MAI = PREFERRED_LECTURE_STT_MODEL_ID;
 const HAIKU = "claude-haiku-5-5";
 const MINUTE = 60_000;
 
-function preparedJob(): LecturePrepared {
+/** 13 分鐘：0–6 分、6–7 分沒聲音、7–13 分。每個來源檔一個 job，檔案路徑用 job 名稱區分 */
+function preparedJob(job = "job1"): LecturePrepared {
   return {
-    jobId: "job1",
+    jobId: job,
     durationMs: 13 * MINUTE,
     decoder: "symphonia",
     isTruncated: false,
     chunks: [
-      { index: 0, filePath: "/jobs/job1/chunk-000.wav", startMs: 0, endMs: 6 * MINUTE, isSilent: false },
+      { index: 0, filePath: `/jobs/${job}/chunk-000.wav`, startMs: 0, endMs: 6 * MINUTE, isSilent: false },
       { index: 1, filePath: "", startMs: 6 * MINUTE, endMs: 7 * MINUTE, isSilent: true },
-      { index: 2, filePath: "/jobs/job1/chunk-002.wav", startMs: 7 * MINUTE, endMs: 13 * MINUTE, isSilent: false },
+      { index: 2, filePath: `/jobs/${job}/chunk-002.wav`, startMs: 7 * MINUTE, endMs: 13 * MINUTE, isSilent: false },
     ],
   };
+}
+
+/** 來源檔 /x/b.m4a → job「b」 */
+function jobNameOf(sourcePath: string): string {
+  return sourcePath.split("/").pop()!.replace(/\.[^.]+$/, "") || "job1";
 }
 
 function transcription(rawText: string) {
@@ -112,7 +133,7 @@ function transcription(rawText: string) {
 /** retranscribe_from_file 依檔名回傳文字；其他指令照 handlers */
 function routeInvoke(textByFile: Record<string, string | (() => unknown)>, handlers: Record<string, (args: never) => unknown> = {}) {
   invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-    if (command === "fork_lecture_prepare") return preparedJob();
+    if (command === "fork_lecture_prepare") return preparedJob(jobNameOf(String(args.sourcePath)));
     if (command === "retranscribe_from_file") {
       const entry = textByFile[String(args.filePath)];
       if (typeof entry === "function") return entry();
@@ -270,23 +291,74 @@ describe("forkLecture helpers", () => {
     expect(exportBaseName("C:\\rec\\a:b.mp3")).toBe("a_b");
     expect(exportBaseName("")).toBe("lecture");
   });
+  it("chooses the part at one third of the recording for the preview, skipping silent parts", () => {
+    const partList = [
+      { startMs: 0, endMs: 6 * MINUTE, status: "queued" as const, text: "" },
+      { startMs: 6 * MINUTE, endMs: 7 * MINUTE, status: "skipped" as const, text: "" },
+      { startMs: 7 * MINUTE, endMs: 13 * MINUTE, status: "queued" as const, text: "" },
+    ];
+    expect(choosePreviewPartIndex(partList, 13 * MINUTE)).toBe(0);
+    expect(choosePreviewPartIndex(partList, 30 * MINUTE)).toBe(2);
+    // 三分之一處落在沒聲音的段：取最近的
+    expect(choosePreviewPartIndex(partList, 18.6 * MINUTE)).toBe(0);
+    expect(choosePreviewPartIndex(partList, 19.8 * MINUTE)).toBe(2);
+    expect(choosePreviewPartIndex([{ ...partList[1] }], MINUTE)).toBe(-1);
+  });
+
+  it("asks before a run of US$0.50 or more, or with an unknown price", () => {
+    expect(needsCostConfirmation(0.49, false)).toBe(false);
+    expect(needsCostConfirmation(0.5, false)).toBe(true);
+    expect(needsCostConfirmation(0, true)).toBe(true);
+  });
+
+  it("numbers export names without overwriting, and joins paths with the folder's separator", () => {
+    expect(numberedFileName("線代-逐字稿.md", 1)).toBe("線代-逐字稿.md");
+    expect(numberedFileName("線代-逐字稿.md", 3)).toBe("線代-逐字稿 (3).md");
+    expect(numberedFileName("notes", 2)).toBe("notes (2)");
+    expect(joinPath("/Users/me/out", "a.md")).toBe("/Users/me/out/a.md");
+    expect(joinPath("/Users/me/out/", "a.md")).toBe("/Users/me/out/a.md");
+    expect(joinPath("C:\\Users\\me", "a.md")).toBe("C:\\Users\\me\\a.md");
+  });
 });
 
 // ── store ──
 
-describe("useForkLectureStore", () => {
-  it("prepares a file into parts, skips silent parts, and estimates the speech cost from the parts it will send", async () => {
+type Store = ReturnType<typeof useForkLectureStore>;
+
+async function addOne(store: Store, path = "/Users/me/job1.m4a") {
+  await store.addFiles([path]);
+  return store.fileList[store.fileList.length - 1];
+}
+
+function sttCalls() {
+  return invokeMock.mock.calls.filter(([command]) => command === "retranscribe_from_file");
+}
+
+/** 試聽時把 0–6 分那段在 1:30 切開 */
+const previewSplit = {
+  fork_lecture_split_chunk: (args: { filePath: string; nearMs: number | null }) => ({
+    first: { index: 0, filePath: args.filePath.replace(".wav", "a.wav"), startMs: 0, endMs: 90_000, isSilent: false },
+    second: { index: 1, filePath: args.filePath.replace(".wav", "b.wav"), startMs: 90_000, endMs: 6 * MINUTE, isSilent: false },
+  }),
+};
+
+describe("useForkLectureStore: files", () => {
+  it("decodes added files one at a time, skips silent parts and duplicates, and estimates what it will send", async () => {
     routeInvoke({});
     const store = useForkLectureStore();
     store.initModels();
-    await store.prepareFile("/Users/me/lecture.m4a");
+    await store.addFiles(["/Users/me/a.m4a", "/Users/me/b.m4a", "/Users/me/a.m4a"]);
 
-    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_prepare", { sourcePath: "/Users/me/lecture.m4a" });
-    expect(store.partList.map((part) => part.status)).toEqual(["queued", "skipped", "queued"]);
+    const prepareCalls = invokeMock.mock.calls.filter(([command]) => command === "fork_lecture_prepare");
+    expect(prepareCalls.map(([, args]) => args.sourcePath)).toEqual(["/Users/me/a.m4a", "/Users/me/b.m4a"]);
+    expect(store.fileList.map((file) => file.status)).toEqual(["ready", "ready"]);
+    expect(store.fileList[0].parts.map((part) => part.status)).toEqual(["queued", "skipped", "queued"]);
     expect(store.sttModelId).toBe(MAI);
-    // 12 分鐘、每小時 US$0.10
-    expect(store.estimate.stt).toBeCloseTo(0.02);
+    // 2 個檔案 × 12 分鐘、每小時 US$0.10
+    expect(store.estimate.stt).toBeCloseTo(0.04);
+    expect(store.estimate.fileCount).toBe(2);
     expect(store.estimate.polish).toBe(0);
+    expect(store.fileEstimate(store.fileList[0].id)).toBeCloseTo(0.02);
   });
 
   it("estimates cleanup from the recording length before there is a transcript", async () => {
@@ -295,39 +367,127 @@ describe("useForkLectureStore", () => {
     store.initModels();
     store.setPolishEnabled(true);
     store.setLlmModel(HAIKU);
-    await store.prepareFile("/a.m4a");
+    await addOne(store);
     // 12 分鐘 × 400 token；Haiku 5.5 每百萬 0.1／0.5
     const polish = store.estimate.polish!;
     expect(polish).toBeGreaterThan((4_800 * 0.5) / 1_000_000);
     expect(polish).toBeLessThan(0.01);
-    expect(store.estimate.isFromTranscript).toBe(false);
   });
 
-  it("transcribes every part with the chosen model and joins the text in time order", async () => {
-    routeInvoke({
-      "/jobs/job1/chunk-000.wav": "第一段。",
-      "/jobs/job1/chunk-002.wav": "第三段。",
+  it("picks files from a multi-select dialog", async () => {
+    routeInvoke({});
+    openMock.mockResolvedValueOnce(["/Users/me/a.m4a", "/Users/me/b.m4a"]);
+    const store = useForkLectureStore();
+    await store.pickFiles();
+    expect(openMock.mock.calls[0][0]).toMatchObject({ multiple: true });
+    expect(store.fileList.map((file) => file.name)).toEqual(["a.m4a", "b.m4a"]);
+  });
+
+  it("shows a read error on that file only", async () => {
+    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === "fork_lecture_prepare") {
+        if (String(args.sourcePath).endsWith(".txt")) throw "LECTURE_UNSUPPORTED: symphonia: unsupported";
+        return preparedJob("good");
+      }
+      return undefined;
     });
     const store = useForkLectureStore();
     store.initModels();
-    await store.prepareFile("/a.m4a");
-    await store.startTranscription();
+    await store.addFiles(["/notes.txt", "/good.m4a"]);
+    expect(store.fileList[0].status).toBe("error");
+    expect(store.fileList[0].prepareError).toContain("m4a");
+    expect(store.fileList[1].status).toBe("ready");
+    expect(store.estimate.fileCount).toBe(1);
+  });
 
-    const calls = invokeMock.mock.calls.filter(([command]) => command === "retranscribe_from_file");
-    expect(calls).toHaveLength(2);
-    expect(calls[0][1]).toMatchObject({ modelId: MAI, apiKey: "openrouter-key", vocabularyTermList: ["特徵值"], language: "zh" });
-    expect(store.rawTranscript).toBe("第一段。\n\n第三段。");
-    expect(store.transcribeProgress).toEqual({ done: 2, failed: 0, total: 2 });
-    expect(store.actualCost.stt).toBeCloseTo(0.02);
+  it("maps file errors from Rust to messages", () => {
+    expect(prepareErrorMessage("LECTURE_UNSUPPORTED: symphonia: x; ffmpeg: not found")).toContain("m4a");
+    expect(prepareErrorMessage("LECTURE_NOT_FOUND: /x")).not.toBe("");
+    expect(prepareErrorMessage("LECTURE_CANCELLED")).not.toBe("");
+  });
+
+  it("deletes a file's job folder when it is removed, and every folder when all are cleared", async () => {
+    routeInvoke({});
+    const store = useForkLectureStore();
+    await store.addFiles(["/a.m4a", "/b.m4a", "/c.m4a"]);
+    await store.removeFile(store.fileList[0].id);
+    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_delete_job", { jobId: "a" });
+    expect(store.fileList.map((file) => file.name)).toEqual(["b.m4a", "c.m4a"]);
+    await store.clearAll();
+    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_delete_job", { jobId: "b" });
+    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_delete_job", { jobId: "c" });
+    expect(store.fileList).toEqual([]);
+  });
+
+  it("uses the app's speech model when there is no OpenRouter key, and remembers a choice", () => {
+    settingsState.openrouterApiKey = "";
+    const store = useForkLectureStore();
+    store.initModels();
+    expect(store.sttModelId).toBe("whisper-large-v3");
+    store.setSttModel("whisper-large-v3-turbo");
+    setActivePinia(createPinia());
+    const again = useForkLectureStore();
+    again.initModels();
+    expect(again.sttModelId).toBe("whisper-large-v3-turbo");
+  });
+});
+
+describe("useForkLectureStore: transcription", () => {
+  it("transcribes every part with the chosen model and joins the text in time order", async () => {
+    routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" });
+    const store = useForkLectureStore();
+    store.initModels();
+    const file = await addOne(store);
+    const summary = await store.startRun();
+
+    expect(sttCalls()).toHaveLength(2);
+    expect(sttCalls()[0][1]).toMatchObject({ modelId: MAI, apiKey: "openrouter-key", vocabularyTermList: ["特徵值"], language: "zh" });
+    expect(rawTranscriptOf(file)).toBe("第一段。\n\n第三段。");
+    expect(fileProgress(file)).toEqual({ done: 2, failed: 0, total: 2 });
+    expect(file.spent.stt).toBeCloseTo(0.02);
+    expect(summary).toMatchObject({ fileCount: 1, doneCount: 1, failedPartCount: 0, stopped: false });
+    expect(store.estimate.fileCount).toBe(0);
+  });
+
+  it("runs files one after another, with the settings frozen at the start", async () => {
+    const order: string[] = [];
+    routeInvoke({
+      "/jobs/a/chunk-000.wav": () => {
+        order.push("a0");
+        return transcription("A 一。");
+      },
+      "/jobs/a/chunk-002.wav": () => {
+        order.push("a2");
+        // 跑到一半改模型：這次不受影響
+        store.setSttModel("whisper-large-v3");
+        return transcription("A 三。");
+      },
+      "/jobs/b/chunk-000.wav": () => {
+        order.push("b0");
+        return transcription("B 一。");
+      },
+      "/jobs/b/chunk-002.wav": () => {
+        order.push("b2");
+        return transcription("B 三。");
+      },
+    });
+    const store = useForkLectureStore();
+    store.initModels();
+    await store.addFiles(["/a.m4a", "/b.m4a"]);
+    await store.startRun();
+
+    expect(order.indexOf("b0")).toBeGreaterThan(order.indexOf("a2"));
+    expect(new Set(sttCalls().map(([, args]) => args.modelId))).toEqual(new Set([MAI]));
+    expect(store.transcribedFileCount).toBe(2);
   });
 
   it("converts Simplified Chinese from the speech model to Traditional for zh-TW", async () => {
     routeInvoke({ "/jobs/job1/chunk-000.wav": "这是特征值", "/jobs/job1/chunk-002.wav": "后面" });
     const store = useForkLectureStore();
     store.initModels();
-    await store.prepareFile("/a.m4a");
-    await store.startTranscription();
-    expect(store.rawTranscript).toContain("這是特徵值");
+    const file = await addOne(store);
+    await store.startRun();
+    expect(rawTranscriptOf(file)).toContain("這是特徵值");
   });
 
   it("retries a part after a server error and then succeeds", async () => {
@@ -343,12 +503,12 @@ describe("useForkLectureStore", () => {
     });
     const store = useForkLectureStore();
     store.initModels();
-    await store.prepareFile("/a.m4a");
-    const running = store.startTranscription();
+    const file = await addOne(store);
+    const running = store.startRun();
     await vi.runAllTimersAsync();
     await running;
     expect(calls).toBe(3);
-    expect(store.rawTranscript).toBe("終於成功。\n\n第三段。");
+    expect(rawTranscriptOf(file)).toBe("終於成功。\n\n第三段。");
   });
 
   it("splits a part that is too large and transcribes both halves in order", async () => {
@@ -370,12 +530,12 @@ describe("useForkLectureStore", () => {
     );
     const store = useForkLectureStore();
     store.initModels();
-    await store.prepareFile("/a.m4a");
-    await store.startTranscription();
+    const file = await addOne(store);
+    await store.startRun();
 
-    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_split_chunk", { filePath: "/jobs/job1/chunk-000.wav" });
-    expect(store.rawTranscript).toBe("前半。\n\n後半。\n\n第三段。");
-    expect(store.partList.map((part) => [part.startMs, part.endMs])).toEqual([
+    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_split_chunk", { filePath: "/jobs/job1/chunk-000.wav", nearMs: null });
+    expect(rawTranscriptOf(file)).toBe("前半。\n\n後半。\n\n第三段。");
+    expect(file.parts.map((part) => [part.startMs, part.endMs])).toEqual([
       [0, 3 * MINUTE],
       [3 * MINUTE, 6 * MINUTE],
       [6 * MINUTE, 7 * MINUTE],
@@ -383,20 +543,25 @@ describe("useForkLectureStore", () => {
     ]);
   });
 
-  it("stops everything at an invalid key and keeps the other parts for later", async () => {
+  it("stops the whole batch at an invalid key and keeps the other files for later", async () => {
     routeInvoke({
-      "/jobs/job1/chunk-000.wav": () => {
+      "/jobs/a/chunk-000.wav": () => {
         throw "Groq API returned error (401): invalid key";
       },
-      "/jobs/job1/chunk-002.wav": "第三段。",
+      "/jobs/a/chunk-002.wav": "第三段。",
+      "/jobs/b/chunk-000.wav": "B。",
+      "/jobs/b/chunk-002.wav": "B。",
     });
     const store = useForkLectureStore();
     store.initModels();
-    await store.prepareFile("/a.m4a");
-    await store.startTranscription();
-    expect(store.transcribeError).not.toBe("");
-    expect(store.partList[0].status).toBe("failed");
-    expect(store.isTranscribing).toBe(false);
+    await store.addFiles(["/a.m4a", "/b.m4a"]);
+    const summary = await store.startRun();
+    expect(store.runError).not.toBe("");
+    expect(summary?.fatalMessage).not.toBe("");
+    expect(store.runErrorModelId).toBe(store.sttModelId);
+    expect(store.fileList[0].parts[0].status).toBe("failed");
+    expect(sttCalls().some(([, args]) => String(args.filePath).startsWith("/jobs/b/"))).toBe(false);
+    expect(store.isRunning).toBe(false);
   });
 
   it("marks a short part as failed after all attempts, shows where text is missing, and resends it on the next start", async () => {
@@ -411,22 +576,37 @@ describe("useForkLectureStore", () => {
     });
     const store = useForkLectureStore();
     store.initModels();
-    await store.prepareFile("/a.m4a");
+    const file = await addOne(store);
     // 第三段只有 30 秒：不能再切
-    store.partList[2].endMs = store.partList[2].startMs + 30_000;
-    const running = store.startTranscription();
+    file.parts[2].endMs = file.parts[2].startMs + 30_000;
+    const running = store.startRun();
     await vi.runAllTimersAsync();
     await running;
-    expect(store.transcribeProgress.failed).toBe(1);
-    expect(store.rawTranscript).toBe("第一段。\n\n［07:00–07:30 轉錄失敗］");
+    expect(store.failedPartCount).toBe(1);
+    expect(rawTranscriptOf(file)).toBe("第一段。\n\n［07:00–07:30 轉錄失敗］");
 
     isDown = false;
-    const retry = store.startTranscription();
+    const retry = store.startRun();
     await vi.runAllTimersAsync();
     await retry;
-    expect(store.rawTranscript).toBe("第一段。\n\n補上了。");
+    expect(rawTranscriptOf(file)).toBe("第一段。\n\n補上了。");
+    // 第一段沒有再送
+    expect(sttCalls().filter(([, args]) => args.filePath === "/jobs/job1/chunk-000.wav")).toHaveLength(1);
   });
 
+  it("asks for confirmation when the estimate reaches US$0.50", async () => {
+    routeInvoke({});
+    const store = useForkLectureStore();
+    store.initModels();
+    expect(store.needsCostConfirm).toBe(false);
+    // 每個檔案 12 分鐘、US$0.02：25 個檔案到 US$0.50
+    await store.addFiles(Array.from({ length: 25 }, (_, index) => `/f${index}.m4a`));
+    expect(store.estimate.total).toBeCloseTo(0.5);
+    expect(store.needsCostConfirm).toBe(true);
+  });
+});
+
+describe("useForkLectureStore: cleanup", () => {
   it("cleans up after transcription when cleanup is on, with the lecture prompt, no thinking and the previous part as context", async () => {
     const longPart = Array.from({ length: 80 }, (_, index) => `嗯那個第${index}個例子就是特徵值。`).join("");
     routeInvoke({ "/jobs/job1/chunk-000.wav": longPart, "/jobs/job1/chunk-002.wav": "最後提醒期中考下週三。" });
@@ -439,12 +619,12 @@ describe("useForkLectureStore", () => {
     store.setPolishEnabled(true);
     store.setLlmModel(HAIKU);
     store.setCourseInfo("線性代數");
-    await store.prepareFile("/a.m4a");
-    await store.startTranscription();
+    const file = await addOne(store);
+    await store.startRun();
 
-    expect(store.isPolishFinished).toBe(true);
-    expect(store.polishedTranscript).not.toContain("嗯那個");
-    expect(store.polishedTranscript).toContain("期中考下週三");
+    expect(isPolishFinished(file)).toBe(true);
+    expect(polishedTranscriptOf(file)).not.toContain("嗯那個");
+    expect(polishedTranscriptOf(file)).toContain("期中考下週三");
     const [firstInput, , firstOptions] = enhanceTextMock.mock.calls[0];
     expect(firstOptions).toMatchObject({ modelId: HAIKU, thinking: "off", transcriptLocale: "zh-TW" });
     expect(firstOptions.systemPrompt).toContain("not a summary");
@@ -453,7 +633,7 @@ describe("useForkLectureStore", () => {
     const laterInputs = enhanceTextMock.mock.calls.slice(1).map(([input]) => input as string);
     expect(laterInputs.every((input) => input.includes("<previous_part>"))).toBe(true);
     const requests = enhanceTextMock.mock.calls.length;
-    expect(store.actualCost.polish).toBeCloseTo((requests * (1_000 * 0.1 + 800 * 0.5)) / 1_000_000);
+    expect(file.spent.polish).toBeCloseTo((requests * (1_000 * 0.1 + 800 * 0.5)) / 1_000_000);
   });
 
   it("keeps the original text of a segment that the model keeps summarizing", async () => {
@@ -463,73 +643,165 @@ describe("useForkLectureStore", () => {
     store.initModels();
     store.setPolishEnabled(true);
     store.setLlmModel(HAIKU);
-    await store.prepareFile("/a.m4a");
-    await store.startTranscription();
+    const file = await addOne(store);
+    await store.startRun();
 
     expect(enhanceTextMock).toHaveBeenCalledTimes(3);
-    expect(store.polishProgress.fallback).toBe(1);
-    expect(store.polishedTranscript).toBe(store.rawTranscript);
-    expect(store.actualCost.requestsWithoutUsage).toBe(3);
+    expect(polishProgress(file).fallback).toBe(1);
+    expect(polishedTranscriptOf(file)).toBe(rawTranscriptOf(file));
+    expect(file.spent.requestsWithoutUsage).toBe(3);
   });
 
   it("stops cleanup at an invalid key", async () => {
     routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" });
     const { EnhancerApiError } = await import("../../src/lib/enhancer");
-    const error = new EnhancerApiError(401, "Unauthorized", "");
-    enhanceTextMock.mockRejectedValue(error);
+    enhanceTextMock.mockRejectedValue(new EnhancerApiError(401, "Unauthorized", ""));
     const store = useForkLectureStore();
     store.initModels();
     store.setPolishEnabled(true);
     store.setLlmModel(HAIKU);
-    await store.prepareFile("/a.m4a");
-    await store.startTranscription();
-    expect(store.polishError).not.toBe("");
+    const file = await addOne(store);
+    await store.startRun();
+    expect(file.polishError).not.toBe("");
+    expect(store.runError).not.toBe("");
+    expect(store.runErrorModelId).toBe(HAIKU);
     expect(enhanceTextMock).toHaveBeenCalledTimes(1);
   });
 
-  it("does not clean up when cleanup is off, and can clean up later", async () => {
+  it("does not clean up when cleanup is off, and can clean up one file later", async () => {
     routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" });
     enhanceTextMock.mockImplementation(async () => ({ text: "整理好的第一段。第三段。", usage: null }));
     const store = useForkLectureStore();
     store.initModels();
     store.setLlmModel(HAIKU);
-    await store.prepareFile("/a.m4a");
-    await store.startTranscription();
+    const file = await addOne(store);
+    await store.startRun();
     expect(enhanceTextMock).not.toHaveBeenCalled();
-    expect(store.segmentList).toEqual([]);
+    expect(file.segments).toEqual([]);
 
     store.setPolishEnabled(true);
-    expect(store.estimate.isFromTranscript).toBe(true);
-    await store.startPolish();
-    expect(store.polishedTranscript).toBe("整理好的第一段。第三段。");
+    // 只剩潤稿：也算一個要跑的檔案
+    expect(store.estimate.fileCount).toBe(1);
+    expect(store.estimate.stt).toBe(0);
+    await store.polishOne(file.id, "restart");
+    expect(polishedTranscriptOf(file)).toBe("整理好的第一段。第三段。");
+  });
+});
+
+describe("useForkLectureStore: preview", () => {
+  it("previews 90 seconds of the part at one third of the recording, and the full run reuses it", async () => {
+    routeInvoke(
+      {
+        "/jobs/job1/chunk-000a.wav": "試聽的一分半。",
+        "/jobs/job1/chunk-000b.wav": "後面四分半。",
+        "/jobs/job1/chunk-002.wav": "第三段。",
+      },
+      previewSplit,
+    );
+    const store = useForkLectureStore();
+    store.initModels();
+    const file = await addOne(store);
+    expect(canPreview(file)).toBe(true);
+    expect(previewRange(file)).toEqual({ startMs: 0, endMs: 90_000 });
+    expect(store.previewEstimate(file.id).cost).toBeCloseTo((90 / 3600) * 0.1);
+
+    const result = await store.runPreview(file.id);
+    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_split_chunk", { filePath: "/jobs/job1/chunk-000.wav", nearMs: 90_000 });
+    expect(result?.raw).toBe("試聽的一分半。");
+    expect(file.previewList).toHaveLength(1);
+    expect(file.spent.stt).toBeCloseTo((90 / 3600) * 0.1);
+    // 試聽過的一分半不再算錢
+    expect(store.estimate.reusedMs).toBe(90_000);
+    expect(store.estimate.stt).toBeCloseTo(((270 + 360) / 3600) * 0.1);
+
+    await store.startRun();
+    expect(sttCalls().filter(([, args]) => args.filePath === "/jobs/job1/chunk-000a.wav")).toHaveLength(1);
+    expect(rawTranscriptOf(file)).toBe("試聽的一分半。\n\n後面四分半。\n\n第三段。");
+    expect(file.parts[0].isFromPreview).toBe(true);
+    expect(file.spent.stt).toBeCloseTo((12 / 60) * 0.1);
+    expect(canPreview(file)).toBe(false);
   });
 
-  it("maps file errors from Rust to messages", () => {
-    expect(prepareErrorMessage("LECTURE_UNSUPPORTED: symphonia: x; ffmpeg: not found")).toContain("m4a");
-    expect(prepareErrorMessage("LECTURE_NOT_FOUND: /x")).not.toBe("");
-    expect(prepareErrorMessage("LECTURE_CANCELLED")).toBe("");
+  it("previews cleanup too, and changing only the cleanup model does not resend the speech", async () => {
+    routeInvoke({ "/jobs/job1/chunk-000a.wav": "嗯那個今天講特徵值。" }, previewSplit);
+    enhanceTextMock.mockImplementation(async () => ({ text: "今天講特徵值。", usage: { promptTokens: 500, completionTokens: 20, totalTokens: 520 } }));
+    const store = useForkLectureStore();
+    store.initModels();
+    store.setPolishEnabled(true);
+    store.setLlmModel(HAIKU);
+    const file = await addOne(store);
+
+    const first = await store.runPreview(file.id);
+    expect(first).toMatchObject({ raw: "嗯那個今天講特徵值。", polished: "今天講特徵值。", llmModelId: HAIKU });
+    expect(store.previewEstimate(file.id)).toEqual({ cost: 0, isCached: true });
+    // 同一組設定再按一次：不再呼叫
+    await store.runPreview(file.id);
+    expect(sttCalls()).toHaveLength(1);
+    expect(enhanceTextMock).toHaveBeenCalledTimes(1);
+
+    store.setLlmModel("claude-sonnet-5-5");
+    await store.runPreview(file.id);
+    expect(sttCalls()).toHaveLength(1);
+    expect(enhanceTextMock).toHaveBeenCalledTimes(2);
+    expect(file.previewList.map((result) => result.llmModelId)).toEqual([HAIKU, "claude-sonnet-5-5"]);
   });
 
-  it("shows a read error and keeps no job", async () => {
-    invokeMock.mockImplementation(async (command: string) => {
-      if (command === "fork_lecture_prepare") throw "LECTURE_UNSUPPORTED: symphonia: unsupported";
+  it("sends the excerpt again when the full run uses a different speech model", async () => {
+    routeInvoke(
+      {
+        "/jobs/job1/chunk-000a.wav": "片段。",
+        "/jobs/job1/chunk-000b.wav": "後面。",
+        "/jobs/job1/chunk-002.wav": "第三段。",
+      },
+      previewSplit,
+    );
+    const store = useForkLectureStore();
+    store.initModels();
+    const file = await addOne(store);
+    await store.runPreview(file.id);
+    store.setSttModel("whisper-large-v3");
+    expect(store.estimate.reusedMs).toBe(0);
+    await store.startRun();
+    const excerptCalls = sttCalls().filter(([, args]) => args.filePath === "/jobs/job1/chunk-000a.wav");
+    expect(excerptCalls.map(([, args]) => args.modelId)).toEqual([MAI, "whisper-large-v3"]);
+    expect(file.parts[0].isFromPreview).toBe(false);
+  });
+
+  it("uses a short part whole for the preview without cutting it", async () => {
+    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === "fork_lecture_prepare") {
+        return {
+          jobId: "short",
+          durationMs: 100_000,
+          decoder: "symphonia",
+          isTruncated: false,
+          chunks: [{ index: 0, filePath: "/jobs/short/chunk-000.wav", startMs: 0, endMs: 100_000, isSilent: false }],
+        };
+      }
+      if (command === "retranscribe_from_file") return transcription(`轉了 ${String(args.filePath)}`);
       return undefined;
     });
     const store = useForkLectureStore();
-    await store.prepareFile("/notes.txt");
-    expect(store.prepareError).toContain("m4a");
-    expect(store.prepared).toBeNull();
+    store.initModels();
+    const file = await addOne(store, "/short.m4a");
+    await store.runPreview(file.id);
+    expect(invokeMock.mock.calls.some(([command]) => command === "fork_lecture_split_chunk")).toBe(false);
+    expect(file.previewPartId).toBe(file.parts[0].id);
+    expect(store.estimate.fileCount).toBe(1);
+    expect(store.estimate.stt).toBe(0);
   });
+});
 
+describe("useForkLectureStore: export", () => {
   it("exports the chosen version as Markdown, and does nothing when the dialog is cancelled", async () => {
-    routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" });
+    routeInvoke({ "/jobs/週一線代/chunk-000.wav": "第一段。", "/jobs/週一線代/chunk-002.wav": "第三段。" });
     const store = useForkLectureStore();
     store.initModels();
-    await store.prepareFile("/Users/me/週一線代.m4a");
-    await store.startTranscription();
+    const file = await addOne(store, "/Users/me/週一線代.m4a");
+    await store.startRun();
 
     saveMock.mockResolvedValueOnce("/Users/me/out.md");
-    expect(await store.exportText("raw")).toBe("/Users/me/out.md");
+    expect(await store.exportText(file.id, "raw")).toBe("/Users/me/out.md");
     expect(saveMock.mock.calls[0][0]).toMatchObject({ defaultPath: "週一線代-逐字稿.md" });
     expect(invokeMock).toHaveBeenCalledWith("fork_lecture_write_text", {
       path: "/Users/me/out.md",
@@ -537,37 +809,36 @@ describe("useForkLectureStore", () => {
     });
 
     saveMock.mockResolvedValueOnce(null);
-    expect(await store.exportText("raw")).toBeNull();
+    expect(await store.exportText(file.id, "raw")).toBeNull();
   });
 
-  it("picks a file from the dialog", async () => {
-    routeInvoke({});
-    openMock.mockResolvedValueOnce("/Users/me/a.m4a");
-    const store = useForkLectureStore();
-    await store.pickFile();
-    expect(store.sourcePath).toBe("/Users/me/a.m4a");
-    expect(store.prepared?.jobId).toBe("job1");
-  });
-
-  it("uses the app's speech model when there is no OpenRouter key, and remembers a choice", () => {
-    settingsState.openrouterApiKey = "";
+  it("exports every transcribed file to one folder without overwriting", async () => {
+    const written: string[] = [];
+    routeInvoke(
+      {
+        "/jobs/a/chunk-000.wav": "A。",
+        "/jobs/a/chunk-002.wav": "A。",
+        "/jobs/b/chunk-000.wav": "B。",
+        "/jobs/b/chunk-002.wav": "B。",
+        "/jobs/c/chunk-000.wav": "C。",
+        "/jobs/c/chunk-002.wav": "C。",
+      },
+      {
+        fork_lecture_write_text: (args: { path: string; createNew: boolean }) => {
+          expect(args.createNew).toBe(true);
+          if (args.path === "/out/a-逐字稿.md") throw "LECTURE_EXISTS";
+          written.push(args.path);
+        },
+      },
+    );
     const store = useForkLectureStore();
     store.initModels();
-    expect(store.sttModelId).toBe("whisper-large-v3");
-    store.setSttModel("whisper-large-v3-turbo");
-    setActivePinia(createPinia());
-    const again = useForkLectureStore();
-    again.initModels();
-    expect(again.sttModelId).toBe("whisper-large-v3-turbo");
-  });
-
-  it("deletes the job folder when cleared", async () => {
-    routeInvoke({});
-    const store = useForkLectureStore();
-    await store.prepareFile("/a.m4a");
-    await store.clear();
-    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_delete_job", { jobId: "job1" });
-    expect(store.prepared).toBeNull();
-    expect(store.partList).toEqual([]);
+    await store.addFiles(["/a.m4a", "/b.m4a", "/c.m4a"]);
+    await store.startRun();
+    openMock.mockResolvedValueOnce("/out");
+    const result = await store.exportAll();
+    expect(openMock.mock.calls.at(-1)?.[0]).toMatchObject({ directory: true });
+    expect(written).toEqual(["/out/a-逐字稿 (2).md", "/out/b-逐字稿.md", "/out/c-逐字稿.md"]);
+    expect(result).toEqual({ directory: "/out", count: 3 });
   });
 });

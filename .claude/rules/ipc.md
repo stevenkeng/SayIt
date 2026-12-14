@@ -62,6 +62,11 @@ paths:
 | `play_stop_sound` | `plugins/sound_feedback.rs` | useVoiceFlowStore | — | `()` |
 | `play_error_sound` | `plugins/sound_feedback.rs` | useVoiceFlowStore | — | `()` |
 | `play_learned_sound` | `plugins/sound_feedback.rs` | NotchHud.vue | — | `()` |
+| `fork_lecture_prepare` | `plugins/fork_lecture.rs` | useForkLectureStore | `source_path: String` | `Result<LecturePrepared, String>`（`{jobId, durationMs, decoder, isTruncated, chunks[{index, filePath, startMs, endMs, isSilent}]}`）；command(async)、spawn_blocking；解碼成 16 kHz 單聲道、4～8 分鐘在安靜處切 WAV；錯誤前綴 `LECTURE_NOT_FOUND`／`LECTURE_UNSUPPORTED`／`LECTURE_NO_AUDIO`／`LECTURE_CANCELLED`／`LECTURE_FAILED` |
+| `fork_lecture_cancel_prepare` | `plugins/fork_lecture.rs` | useForkLectureStore | — | `()`（取消正在解碼的那個檔案） |
+| `fork_lecture_split_chunk` | `plugins/fork_lecture.rs` | useForkLectureStore | `file_path: String, near_ms: Option<u64>` | `Result<LectureSplit, String>`（`{first, second}`，時間相對於原段開頭）；`near_ms` 沒給切在 30%～70% 最安靜處（送出失敗），有給切在它前後 15 秒內（試聽片段）；路徑必須在 lecture-jobs 內 |
+| `fork_lecture_delete_job` | `plugins/fork_lecture.rs` | useForkLectureStore | `job_id: String` | `Result<(), String>`（刪 lecture-jobs/<job_id>） |
+| `fork_lecture_write_text` | `plugins/fork_lecture.rs` | useForkLectureStore | `path: String, contents: String, create_new: Option<bool>` | `Result<(), String>`；`create_new` 為 true 時檔案已存在回 `LECTURE_EXISTS`、不覆蓋（全部匯出） |
 | `start_hotkey_recording` | `plugins/hotkey_listener.rs` | SettingsView | `state: State<HotkeyListenerState>` | `()` |
 | `cancel_hotkey_recording` | `plugins/hotkey_listener.rs` | SettingsView | `state: State<HotkeyListenerState>` | `()` |
 
@@ -83,6 +88,7 @@ paths:
 | `recording:time-limit` | audio_recorder.rs（600 秒封住樣本並同步重置熱鍵鎖存） | `RECORDING_TIME_LIMIT` | `()` |
 | `audio:waveform` | audio_recorder.rs | `AUDIO_WAVEFORM` | `WaveformPayload { levels: [f32; 6] }` |
 | `audio:preview-level` | audio_recorder.rs | `AUDIO_PREVIEW_LEVEL` | `AudioPreviewLevelPayload { level: f32 }` |
+| `lecture:prepare-progress` | fork_lecture.rs（解碼中每 0.5 秒） | `LECTURE_PREPARE_PROGRESS` | `LecturePrepareProgressPayload { jobId, stage: decoding \| converting, processedMs, totalMs }` |
 | `main-window:navigate` | lib.rs（macOS 應用程式選單「Settings… ⌘,」，先 show 主視窗） | `MAIN_WINDOW_NAVIGATE` | `{ path: string }`（目前只送 `/settings`；前端不讀 payload，收到就進入設定模式） |
 
 ## Frontend-only Events（不經 Rust）

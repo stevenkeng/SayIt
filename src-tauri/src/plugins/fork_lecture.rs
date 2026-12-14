@@ -7,6 +7,7 @@
 //! 解碼順序：symphonia（純 Rust，含 Opus）→ macOS 的 afconvert → ffmpeg（有安裝才用）。
 //! 前一個解碼器讀不了，才換下一個。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -43,6 +44,8 @@ const MAX_CONSECUTIVE_DECODE_ERRORS: u32 = 500;
 const JOBS_DIR: &str = "lecture-jobs";
 const OLD_JOB_AGE: Duration = Duration::from_secs(24 * 3600);
 const CONVERTED_FILE_NAME: &str = "converted.wav";
+/// 試聽切點：在指定時間前後這麼多毫秒內找最安靜的地方
+const PREVIEW_CUT_WINDOW_MS: u64 = 15_000;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 pub const PREPARE_PROGRESS_EVENT: &str = "lecture:prepare-progress";
 
@@ -106,6 +109,7 @@ const ERROR_UNSUPPORTED: &str = "LECTURE_UNSUPPORTED";
 const ERROR_NO_AUDIO: &str = "LECTURE_NO_AUDIO";
 const ERROR_CANCELLED: &str = "LECTURE_CANCELLED";
 const ERROR_FAILED: &str = "LECTURE_FAILED";
+const ERROR_EXISTS: &str = "LECTURE_EXISTS";
 
 // ========== 重新取樣 ==========
 
@@ -230,6 +234,10 @@ pub fn find_quiet_cut(samples: &[f32], search_start: usize, search_end: usize) -
 
 fn samples_to_ms(samples: u64) -> u64 {
     samples * 1000 / TARGET_SAMPLE_RATE as u64
+}
+
+fn ms_to_samples(ms: u64) -> usize {
+    (ms * TARGET_SAMPLE_RATE as u64 / 1000) as usize
 }
 
 /// 寫一段 16 kHz 單聲道 WAV。沒有聲音、或太短的段不寫檔。小聲的錄音先放大。
@@ -778,13 +786,28 @@ fn read_wav_as_f32(path: &Path) -> Result<Vec<f32>, String> {
         .map_err(|e| format!("{ERROR_FAILED}: {e}"))
 }
 
-/// 把一段在中間（30%～70%）最安靜的地方切成兩段：送出失敗（檔案太大、逾時）時用
-fn split_chunk_file(path: &Path) -> Result<LectureSplit, String> {
+/// 把一段切成兩段，切在最安靜的地方。
+/// near_ms 沒給：找中間 30%～70%（送出失敗、檔案太大或逾時時用）。
+/// near_ms 有給：找 near_ms 前後 PREVIEW_CUT_WINDOW_MS 內（試聽時切出開頭一小段）。
+fn split_chunk_file(path: &Path, near_ms: Option<u64>) -> Result<LectureSplit, String> {
     let samples = read_wav_as_f32(path)?;
     if samples.len() < 2 * MIN_SENT_SAMPLES {
         return Err(format!("{ERROR_FAILED}: the chunk is too short to split"));
     }
-    let cut = find_quiet_cut(&samples, samples.len() * 3 / 10, samples.len() * 7 / 10);
+    let (search_start, search_end) = match near_ms {
+        None => (samples.len() * 3 / 10, samples.len() * 7 / 10),
+        Some(near_ms) => {
+            let near = ms_to_samples(near_ms);
+            let window = ms_to_samples(PREVIEW_CUT_WINDOW_MS);
+            let lowest = MIN_SENT_SAMPLES;
+            let highest = samples.len() - MIN_SENT_SAMPLES;
+            (
+                near.saturating_sub(window).clamp(lowest, highest),
+                (near + window).clamp(lowest, highest),
+            )
+        }
+    };
+    let cut = find_quiet_cut(&samples, search_start, search_end);
     let stem = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -835,10 +858,11 @@ pub fn fork_lecture_cancel_prepare() {
 pub async fn fork_lecture_split_chunk<R: Runtime>(
     app: AppHandle<R>,
     file_path: String,
+    near_ms: Option<u64>,
 ) -> Result<LectureSplit, String> {
     let root = jobs_root(&app)?;
     let path = ensure_inside(&root, Path::new(&file_path))?;
-    tauri::async_runtime::spawn_blocking(move || split_chunk_file(&path))
+    tauri::async_runtime::spawn_blocking(move || split_chunk_file(&path, near_ms))
         .await
         .map_err(|e| format!("{ERROR_FAILED}: {e}"))?
 }
@@ -857,10 +881,27 @@ pub fn fork_lecture_delete_job<R: Runtime>(app: AppHandle<R>, job_id: String) ->
     std::fs::remove_dir_all(dir).map_err(|e| format!("{ERROR_FAILED}: {e}"))
 }
 
-/// 匯出逐字稿：路徑來自使用者在存檔對話框選的位置
+/// 匯出逐字稿：路徑來自使用者在存檔或選資料夾的對話框。
+/// create_new：檔案已經存在就回 LECTURE_EXISTS、不覆蓋（「全部匯出」用，前端換個檔名再試）
+fn write_text_file(path: &Path, contents: &str, create_new: bool) -> Result<(), String> {
+    if !create_new {
+        return std::fs::write(path, contents).map_err(|e| format!("{ERROR_FAILED}: {e}"));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => ERROR_EXISTS.to_string(),
+            _ => format!("{ERROR_FAILED}: {e}"),
+        })?;
+    file.write_all(contents.as_bytes())
+        .map_err(|e| format!("{ERROR_FAILED}: {e}"))
+}
+
 #[tauri::command]
-pub fn fork_lecture_write_text(path: String, contents: String) -> Result<(), String> {
-    std::fs::write(&path, contents).map_err(|e| format!("{ERROR_FAILED}: {e}"))
+pub fn fork_lecture_write_text(path: String, contents: String, create_new: Option<bool>) -> Result<(), String> {
+    write_text_file(Path::new(&path), &contents, create_new.unwrap_or(false))
 }
 
 // ========== 測試 ==========
@@ -1021,13 +1062,54 @@ mod tests {
             *sample = 0.0;
         }
         write_chunk_file(&path, 0, &samples, 0).unwrap();
-        let split = split_chunk_file(&path).unwrap();
+        let split = split_chunk_file(&path, None).unwrap();
         assert_eq!(split.first.start_ms, 0);
         assert_eq!(split.first.end_ms, split.second.start_ms);
         assert_eq!(split.second.end_ms, 10_000);
         assert!((4_000..=4_500).contains(&split.first.end_ms), "cut {}", split.first.end_ms);
         assert!(Path::new(&split.first.file_path).is_file());
         assert!(Path::new(&split.second.file_path).is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn split_near_a_time_cuts_at_the_quiet_point_around_it() {
+        let dir = temp_dir("split-near");
+        let path = dir.join("chunk-000.wav");
+        let mut seed = 11;
+        let mut samples = noise(16_000 * 300, 0.3, &mut seed);
+        // 安靜處在 95 秒；在 90 秒前後 15 秒內找，應該切在那裡，不是中間
+        for sample in &mut samples[16_000 * 95..16_000 * 95 + 8_000] {
+            *sample = 0.0;
+        }
+        write_chunk_file(&path, 0, &samples, 0).unwrap();
+        let split = split_chunk_file(&path, Some(90_000)).unwrap();
+        assert!((95_000..=95_500).contains(&split.first.end_ms), "cut {}", split.first.end_ms);
+        assert_eq!(split.second.start_ms, split.first.end_ms);
+        assert_eq!(split.second.end_ms, 300_000);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn split_near_a_time_past_the_end_stays_inside_the_chunk() {
+        let dir = temp_dir("split-near-end");
+        let path = dir.join("chunk-000.wav");
+        let mut seed = 12;
+        write_chunk_file(&path, 0, &noise(16_000 * 10, 0.3, &mut seed), 0).unwrap();
+        let split = split_chunk_file(&path, Some(90_000)).unwrap();
+        assert!(split.first.end_ms >= 500 && split.first.end_ms <= 9_500, "cut {}", split.first.end_ms);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn create_new_export_does_not_overwrite() {
+        let dir = temp_dir("export");
+        let path = dir.join("lecture.md");
+        write_text_file(&path, "first", true).unwrap();
+        assert_eq!(write_text_file(&path, "second", true), Err(ERROR_EXISTS.to_string()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        write_text_file(&path, "third", false).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "third");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
