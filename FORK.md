@@ -15,6 +15,7 @@ personal use and is not sent back to the upstream repository.
 | Crash reports | Sentry | None: release builds refuse a Sentry DSN |
 | Updates | Releases of the upstream repository | Releases of this repository |
 | Issue links | Upstream issues | Issues of this repository |
+| Sync to phone | The phone apps of the upstream project | The same page. The phone apps are upstream's: they get only the Groq, OpenAI, Anthropic and Gemini keys, and they do not know the fork's models (OpenRouter, Deepgram, Claude Opus and Sonnet 5 and 5.5) |
 | History | One record at a time | Select many records (⌘-click, ⇧-click, ⇧↑↓, ⌘A), then "Compare models…": runs several speech or cleanup models on the same records, shows the results side by side without names, and changes a record only when you press "Use this" |
 
 The fork installs next to the upstream app; both can stay installed. On its first launch the
@@ -52,9 +53,20 @@ commit 854c7ba, if a test needs reference texts or a custom prompt file.
 ```sh
 git fetch upstream
 git merge upstream/main         # resolve conflicts; fork code is marked "Fork："
+export PATH="/opt/homebrew/opt/rustup/bin:$PATH"   # the sync test runs rustc
 pnpm test && (cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings && cargo test)
 git push origin main
 ```
+
+Run the Rust checks on the mini. The desktop (WSL) has no WebKit or GTK, so it cannot build the
+app.
+
+Merge, do not rebase. The release tags (`v0.22.0-fork.1` and later) are on the history of `main`,
+and a rebase needs a force-push that takes them off it.
+
+Look for upstream code that names the app "SayIt" or the bundle id. For example, upstream's move
+to the native login item (v0.23.0) looked for `~/Library/LaunchAgents/SayIt.plist`; the fork's
+file is `SayIt Fork.plist`, so the fork builds the name from the app name.
 
 The `upstream` remote has no push URL (`DISABLED_no_push_to_upstream`), so a push cannot reach
 the upstream repository.
