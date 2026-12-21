@@ -831,7 +831,7 @@
     "close": "Close"
   },
   "forkLecture": {
-    "description": "Turn lecture recordings into transcripts, with an optional cleaned-up version. The settings below apply to all files.",
+    "description": "Turn lecture recordings into transcripts, with an optional cleaned-up version. The settings below apply to all files. Finished results are saved on this computer and stay after the app restarts.",
     "addFiles": "Add files",
     "emptyTitle": "Choose lecture recordings",
     "emptyBody": "You can choose several files at once. Before you start, preview a short excerpt to check the quality.",
@@ -944,7 +944,11 @@
       "splitFailed": "Could not split the part: {detail}",
       "exportFailed": "Export failed: {detail}",
       "tooManySameName": "Too many files with the same name: {name}",
-      "sttTimeout": "No response in time (timeout)."
+      "sttTimeout": "No response in time (timeout).",
+      "loadFailed": "Could not read the saved results: {detail}",
+      "savedSkipped": "Saved results that could not be read and were skipped: {count}.",
+      "saveFailed": "The result was not saved on this computer: {detail}. Export it before you quit the app.",
+      "deleteSavedFailed": "Could not delete the saved result: {detail}. The file may appear again after the app restarts."
     },
     "nothingToRun": "Everything is transcribed. Add files to transcribe more, or open a result with View.",
     "resultMeta": "{duration}, spent {amount}",
@@ -959,6 +963,12 @@
     "previewLengthOption": "{minutes} min",
     "previewActualRange": "Sent {start}–{end}: the start and end move to a quiet point nearby, so no sentence is cut.",
     "previewSilent": "This part has no sound. Choose another part.",
-    "errorDetail": "Details: {detail}"
+    "errorDetail": "Details: {detail}",
+    "removeSavedTitle": "Remove this file?",
+    "removeSavedBody": "The transcript and cleaned-up text of “{name}” will be deleted from this computer. This cannot be undone. Export it first if you need it.",
+    "clearSavedTitle": "Clear all?",
+    "clearSavedBody": "The transcripts and cleaned-up texts of {count} saved files will be deleted from this computer. This cannot be undone. Use “Export all” first if you need them.",
+    "confirmDelete": "Delete",
+    "restoredMissingHint": "This result was saved earlier, so its failed parts cannot be resent. To fill the gaps, remove the file and add it again (the whole file is transcribed and charged again)."
   }
 }

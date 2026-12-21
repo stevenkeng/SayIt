@@ -1,6 +1,8 @@
 // Fork：上課錄音檔轉錄。可一次選好幾個音檔 → Rust 一個一個解碼並在安靜處切段 →
 // 先試聽一小段看品質 → 一個檔案接一個檔案送語音模型（檔案內三段同時送）→（可選）分段潤稿。
-// 所有檔案共用同一組設定，開始時固定下來。結果只放記憶體；使用者複製或匯出成 .md。
+// 所有檔案共用同一組設定，開始時固定下來。使用者複製或匯出成 .md。
+// 整份轉完的檔案存進 App 資料夾的 lecture-results（格式見 lib/forkLectureSaved.ts），重開 App 後讀回來；
+// 讀回來的檔案只能查看、匯出、重新潤稿，不再轉錄。跑到一半的進度不存。
 // 切出來的 WAV 放在 App 資料夾的 lecture-jobs，移除檔案或清除時刪掉。
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
@@ -59,6 +61,7 @@ import {
   type TokenPrice,
   type TranscriptPart,
 } from "../lib/forkLecture";
+import { parseSavedLecture, SAVED_LECTURE_VERSION, type SavedLecture } from "../lib/forkLectureSaved";
 import { useForkModelCompareStore, type CompareModelOption } from "./useForkModelCompareStore";
 import { getEffectiveTranscriptLocale } from "./useHistoryStore";
 import { useSettingsStore } from "./useSettingsStore";
@@ -161,6 +164,10 @@ export interface LectureFile {
   previewError: string;
   /** 試聽失敗的原始訊息 */
   previewErrorDetail: string;
+  /** 存到硬碟的存檔；null＝還沒整份轉完、沒存過 */
+  saved: { id: string; savedAt: number } | null;
+  /** 重開 App 後從存檔讀回來：切段的 WAV 已經不在，不能再轉錄 */
+  isRestored: boolean;
 }
 
 /** 開始時固定下來的設定：跑到一半改下拉選單不影響這次 */
@@ -298,6 +305,45 @@ export function hasPendingParts(file: LectureFile): boolean {
   return file.parts.some((part) => part.status === "queued" || part.status === "failed");
 }
 
+/** 整份轉完（沒有排隊中或送出中的段）才存；試聽和停在一半的不存 */
+export function isReadyToSave(file: LectureFile): boolean {
+  return file.status === "ready" &&
+    hasTranscript(file) &&
+    !file.parts.some((part) => part.status === "queued" || part.status === "running");
+}
+
+/** 存檔內容：潤稿只存完成的 */
+export function toSavedLecture(file: LectureFile, saved: { id: string; savedAt: number }): SavedLecture {
+  return {
+    version: SAVED_LECTURE_VERSION,
+    id: saved.id,
+    savedAt: saved.savedAt,
+    sourcePath: file.sourcePath,
+    name: file.name,
+    durationMs: file.prepared?.durationMs ?? 0,
+    isTruncated: file.prepared?.isTruncated ?? false,
+    parts: file.parts.map((part) => ({
+      startMs: part.startMs,
+      endMs: part.endMs,
+      // isReadyToSave 之後只剩這三種；萬一有別的，當成失敗的段（讀回來顯示缺了哪裡）
+      status: part.status === "done" || part.status === "skipped" ? part.status : "failed",
+      text: part.text,
+      isFromPreview: part.isFromPreview,
+      errorMessage: part.errorMessage,
+      errorDetail: part.errorDetail,
+    })),
+    segments: isPolishFinished(file)
+      ? file.segments.map((segment) => ({
+          raw: segment.raw,
+          status: segment.status === "done" ? "done" : "fallback",
+          text: segment.text,
+          errorMessage: segment.errorMessage,
+        }))
+      : [],
+    spent: { ...file.spent },
+  };
+}
+
 export function rawTranscriptOf(file: LectureFile): string {
   return buildRawTranscript(file.parts, (range) => t("forkLecture.failedPartMarker", { range }));
 }
@@ -343,6 +389,9 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
   let fileSerial = 0;
   let segmentSerial = 0;
   let previewSerial = 0;
+  /** 讀存檔或寫存檔失敗的訊息（介面顯示，提醒先匯出） */
+  const storageError = ref("");
+  let savedLoad: Promise<void> | null = null;
 
   // ── 設定 ──
   const sttModelId = ref(readStored(STORAGE_KEY.sttModel) ?? "");
@@ -470,7 +519,10 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
 
   /** 一個檔案還要花多少：還沒送的段＋還沒潤的稿 */
   function estimateFile(file: LectureFile, settings: RunSettings) {
-    if (file.status !== "ready") return { stt: 0, polish: 0, hasUnknownPrice: false, durationMs: 0, reusedMs: 0, willRun: false };
+    // 讀回來的檔案不在整批裡：要潤稿從結果面板按，免得按「開始」意外花錢
+    if (file.status !== "ready" || file.isRestored) {
+      return { stt: 0, polish: 0, hasUnknownPrice: false, durationMs: 0, reusedMs: 0, willRun: false };
+    }
     const reuseMap = reusablePreviewTexts(file, settings);
     const pendingList = file.parts.filter(
       (part) => (part.status === "queued" || part.status === "failed") && !reuseMap.has(part.id),
@@ -604,9 +656,11 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
   /** 預估超過 US$0.5 或價格未知：開始前先確認 */
   const needsCostConfirm = computed(() => needsCostConfirmation(estimate.value.total, estimate.value.hasUnknownPrice));
 
+  /** 可以重送的失敗段（讀回來的檔案沒有 WAV，不能重送） */
   const failedPartCount = computed(() =>
-    fileList.value.reduce((sum, file) => sum + fileProgress(file).failed, 0),
+    fileList.value.reduce((sum, file) => sum + (file.isRestored ? 0 : fileProgress(file).failed), 0),
   );
+  const savedFileCount = computed(() => fileList.value.filter((file) => file.saved !== null).length);
 
   const readyFileCount = computed(() => fileList.value.filter((file) => file.status === "ready").length);
   const transcribedFileCount = computed(() => fileList.value.filter((file) => hasTranscript(file)).length);
@@ -651,6 +705,8 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
         previewList: [],
         previewError: "",
         previewErrorDetail: "",
+        saved: null,
+        isRestored: false,
       });
     }
     await decodeWaiting();
@@ -721,7 +777,8 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
       await invoke("fork_lecture_cancel_prepare");
     }
     fileList.value = fileList.value.filter((item) => item.id !== fileId);
-    if (file.prepared) await deleteJob(file.prepared.jobId);
+    if (file.prepared?.jobId) await deleteJob(file.prepared.jobId);
+    if (file.saved) await deleteSaved(file.saved.id);
   }
 
   async function deleteJob(jobId: string): Promise<void> {
@@ -729,6 +786,109 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
       await invoke("fork_lecture_delete_job", { jobId });
     } catch {
       // 刪不掉也沒關係：下次選檔時會刪掉 24 小時前的資料夾
+    }
+  }
+
+  // ── 存檔 ──
+
+  /** 重開 App 後讀回存檔，依第一次存的時間排在清單前面。只讀一次 */
+  function loadSavedResults(): Promise<void> {
+    savedLoad ??= readSavedResults();
+    return savedLoad;
+  }
+
+  async function readSavedResults(): Promise<void> {
+    let contentsList: string[];
+    try {
+      contentsList = await invoke<string[]>("fork_lecture_load_results");
+    } catch (error) {
+      storageError.value = t("forkLecture.errors.loadFailed", { detail: extractErrorMessage(error).slice(0, 200) });
+      return;
+    }
+    const savedList: SavedLecture[] = [];
+    let skippedCount = 0;
+    for (const contents of contentsList) {
+      const saved = parseSavedLecture(contents);
+      if (saved) savedList.push(saved);
+      else skippedCount += 1;
+    }
+    if (skippedCount > 0) {
+      logErrorLine(`[lecture] skipped ${skippedCount} saved result(s) that could not be read`);
+      storageError.value = t("forkLecture.errors.savedSkipped", { count: skippedCount });
+    }
+    savedList.sort((a, b) => a.savedAt - b.savedAt);
+    // 讀存檔時使用者已經加進來的同一個音檔：保留清單裡的那個
+    const knownPathSet = new Set(fileList.value.map((file) => file.sourcePath));
+    const restoredList = savedList.filter((saved) => !knownPathSet.has(saved.sourcePath)).map(fileFromSaved);
+    fileList.value = [...restoredList, ...fileList.value];
+  }
+
+  function fileFromSaved(saved: SavedLecture): LectureFile {
+    fileSerial += 1;
+    const id = `f${fileSerial}`;
+    return {
+      id,
+      sourcePath: saved.sourcePath,
+      name: saved.name,
+      status: "ready",
+      prepareProgress: null,
+      prepareError: "",
+      // 切段的 WAV 已經不在：jobId 空白，只留長度給介面顯示
+      prepared: { jobId: "", durationMs: saved.durationMs, decoder: "", isTruncated: saved.isTruncated, chunks: [] },
+      parts: saved.parts.map((part, index) => ({
+        id: `${id}p${index}`,
+        filePath: "",
+        startMs: part.startMs,
+        endMs: part.endMs,
+        status: part.status,
+        text: part.text,
+        attempts: 0,
+        splitDepth: 0,
+        errorMessage: part.errorMessage,
+        errorDetail: part.errorDetail,
+        isFromPreview: part.isFromPreview,
+      })),
+      transcribeError: "",
+      segments: saved.segments.map((segment) => {
+        segmentSerial += 1;
+        return { id: `s${segmentSerial}`, raw: segment.raw, status: segment.status, text: segment.text, attempts: 0, errorMessage: segment.errorMessage };
+      }),
+      polishError: "",
+      spent: { ...saved.spent },
+      previewStartMs: null,
+      previewLengthMs: PREVIEW_DEFAULT_LENGTH_MS,
+      previewList: [],
+      previewError: "",
+      previewErrorDetail: "",
+      saved: { id: saved.id, savedAt: saved.savedAt },
+      isRestored: true,
+    };
+  }
+
+  /** 整份轉完就寫進存檔（再寫一次會蓋掉舊的） */
+  async function persist(file: LectureFile): Promise<void> {
+    if (!isReadyToSave(file) || !findFile(file.id)) return;
+    const saved = file.saved ?? { id: crypto.randomUUID(), savedAt: Date.now() };
+    try {
+      await invoke("fork_lecture_save_result", {
+        id: saved.id,
+        contents: JSON.stringify(toSavedLecture(file, saved)),
+      });
+      // 寫成功才算存了：刪除時才知道要不要先確認
+      file.saved = saved;
+      storageError.value = "";
+    } catch (error) {
+      const detail = extractErrorMessage(error).slice(0, 200);
+      logErrorLine(`[lecture] cannot save ${file.name}: ${detail}`);
+      storageError.value = t("forkLecture.errors.saveFailed", { detail });
+    }
+  }
+
+  async function deleteSaved(savedId: string): Promise<void> {
+    try {
+      await invoke("fork_lecture_delete_result", { id: savedId });
+    } catch (error) {
+      storageError.value = t("forkLecture.errors.deleteSavedFailed", { detail: extractErrorMessage(error).slice(0, 200) });
     }
   }
 
@@ -1032,6 +1192,8 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
         const willTranscribe = hasPendingParts(file) || reusablePreviewTexts(file, settings).size > 0;
         if (willTranscribe) {
           await transcribeFile(run, file);
+          // 停止前剛好整份轉完的也存：這些段已經付費
+          await persist(file);
           if (run.stopped) break;
         }
         if (!settings.isPolishEnabled || !isTranscriptComplete(file)) continue;
@@ -1039,6 +1201,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
         if (!file.segments.some((segment) => segment.status === "queued")) continue;
         runState.value = { fileId: file.id, phase: "polish", fileNumber: index + 1, fileCount: targetList.length };
         await polishFile(run, file);
+        if (isPolishFinished(file)) await persist(file);
       }
     } finally {
       runError.value = run.fatalMessage;
@@ -1078,6 +1241,8 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     runState.value = { fileId, phase: "polish", fileNumber: 1, fileCount: 1 };
     try {
       await polishFile(run, file);
+      // 潤稿沒完成就不寫：存檔裡上一次完成的潤稿留著
+      if (isPolishFinished(file)) await persist(file);
     } finally {
       runError.value = run.fatalMessage;
       runErrorModelId.value = run.fatalModelId;
@@ -1305,10 +1470,12 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     if (isRunning.value) return;
     if (isDecoding.value) await invoke("fork_lecture_cancel_prepare");
     const jobIdList = fileList.value.map((file) => file.prepared?.jobId).filter((id): id is string => !!id);
+    const savedIdList = fileList.value.map((file) => file.saved?.id).filter((id): id is string => !!id);
     fileList.value = [];
     runError.value = "";
     runErrorDetail.value = "";
     for (const jobId of jobIdList) await deleteJob(jobId);
+    for (const savedId of savedIdList) await deleteSaved(savedId);
   }
 
   return {
@@ -1331,6 +1498,8 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     failedPartCount,
     readyFileCount,
     transcribedFileCount,
+    savedFileCount,
+    storageError,
     findFile,
     fileEstimate,
     previewEstimate,
@@ -1353,5 +1522,6 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     exportText,
     exportAll,
     clearAll,
+    loadSavedResults,
   };
 });

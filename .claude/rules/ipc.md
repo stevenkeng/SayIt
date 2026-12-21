@@ -73,6 +73,9 @@ paths:
 | `fork_lecture_split_chunk` | `plugins/fork_lecture.rs` | useForkLectureStore | `file_path: String, near_ms: Option<u64>` | `Result<LectureSplit, String>`（`{first, second}`，時間相對於原段開頭）；`near_ms` 沒給切在 30%～70% 最安靜處（送出失敗），有給切在它前後 15 秒內（試聽片段）；路徑必須在 lecture-jobs 內 |
 | `fork_lecture_delete_job` | `plugins/fork_lecture.rs` | useForkLectureStore | `job_id: String` | `Result<(), String>`（刪 lecture-jobs/<job_id>） |
 | `fork_lecture_write_text` | `plugins/fork_lecture.rs` | useForkLectureStore | `path: String, contents: String, create_new: Option<bool>` | `Result<(), String>`；`create_new` 為 true 時檔案已存在回 `LECTURE_EXISTS`、不覆蓋（全部匯出） |
+| `fork_lecture_save_result` | `plugins/fork_lecture_saved.rs` | useForkLectureStore | `id: String`（英數字與 `-`，最多 64 字）, `contents: String`（前端 `forkLectureSaved.ts` 的 JSON） | `Result<(), String>`；寫進 App 資料夾 `lecture-results/<id>.json`，先寫暫存檔再改名；command(async) |
+| `fork_lecture_load_results` | `plugins/fork_lecture_saved.rs` | useForkLectureStore（音檔轉錄頁打開時） | — | `Result<Vec<String>, String>`；每個存檔的內容，資料夾不存在回空陣列，讀不了的檔案跳過並記日誌；command(async) |
+| `fork_lecture_delete_result` | `plugins/fork_lecture_saved.rs` | useForkLectureStore（移除、全部清除） | `id: String` | `Result<(), String>`；檔案不存在也回 Ok；command(async) |
 | `start_hotkey_recording` | `plugins/hotkey_listener.rs` | SettingsView | `state: State<HotkeyListenerState>` | `()` |
 | `cancel_hotkey_recording` | `plugins/hotkey_listener.rs` | SettingsView | `state: State<HotkeyListenerState>` | `()` |
 

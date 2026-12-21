@@ -831,7 +831,7 @@
     "close": "關閉"
   },
   "forkLecture": {
-    "description": "把上課錄音轉成逐字稿，可以再產生潤稿後的版本。所有檔案共用下面的設定。",
+    "description": "把上課錄音轉成逐字稿，可以再產生潤稿後的版本。所有檔案共用下面的設定。轉好的結果會存在這台電腦，重開 App 也還在。",
     "addFiles": "新增音檔",
     "emptyTitle": "選擇上課錄音",
     "emptyBody": "可以一次選好幾個檔案。開始之前可以先預覽一段，看品質再決定要不要整個轉。",
@@ -944,7 +944,11 @@
       "splitFailed": "切段失敗：{detail}",
       "exportFailed": "匯出失敗：{detail}",
       "tooManySameName": "同名的檔案太多：{name}",
-      "sttTimeout": "等太久沒有回應（逾時）。"
+      "sttTimeout": "等太久沒有回應（逾時）。",
+      "loadFailed": "讀不到之前存的結果：{detail}",
+      "savedSkipped": "有 {count} 個之前存的結果讀不了，已略過。",
+      "saveFailed": "結果沒有存進這台電腦：{detail}。關掉 App 前請先匯出。",
+      "deleteSavedFailed": "存檔刪除失敗：{detail}。重開 App 後這個檔案可能會再出現。"
     },
     "nothingToRun": "都轉好了。要轉別的錄音，按「新增音檔」；結果按每一列的「查看」。",
     "resultMeta": "{duration}，已花 {amount}",
@@ -959,6 +963,12 @@
     "previewLengthOption": "{minutes} 分鐘",
     "previewActualRange": "實際送出 {start}–{end}：起點和終點移到附近安靜的地方，不會切在一句話中間。",
     "previewSilent": "這個範圍沒有聲音，換一段再試。",
-    "errorDetail": "詳細：{detail}"
+    "errorDetail": "詳細：{detail}",
+    "removeSavedTitle": "移除這個檔案？",
+    "removeSavedBody": "「{name}」的逐字稿和潤稿會從這台電腦刪除，無法復原。需要的話請先匯出。",
+    "clearSavedTitle": "全部清除？",
+    "clearSavedBody": "已存的 {count} 個檔案的逐字稿和潤稿會從這台電腦刪除，無法復原。需要的話請先按「全部匯出」。",
+    "confirmDelete": "刪除",
+    "restoredMissingHint": "這是之前存下來的結果，失敗的段不能重送。要補上，請移除這個檔案再重新加入（整個檔案會重新轉錄、重新計費）。"
   }
 }

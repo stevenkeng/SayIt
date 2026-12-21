@@ -15,6 +15,7 @@ personal use and is not sent back to the upstream repository.
 | Crash reports | Sentry | None: release builds refuse a Sentry DSN |
 | Updates | Releases of the upstream repository | Releases of this repository |
 | Issue links | Upstream issues | Issues of this repository |
+| Audio files | None | Transcribe long recordings (lectures) in parts, with an optional cleanup and the cost before and after. A fully transcribed file is saved in the app's data folder (`lecture-results/`, one JSON per file) and comes back after a restart; a file stopped halfway is not saved. "Remove" and "Clear all" ask before they delete a saved result |
 | Sync to phone | The phone apps of the upstream project | The same page. The phone apps are upstream's: they get only the Groq, OpenAI, Anthropic and Gemini keys, and they do not know the fork's models (OpenRouter, Deepgram, Claude Opus and Sonnet 5 and 5.5) |
 | History | One record at a time | Select many records (⌘-click, ⇧-click, ⇧↑↓, ⌘A), then "Compare models…": runs several speech or cleanup models on the same records, shows the results side by side without names, and changes a record only when you press "Use this" |
 

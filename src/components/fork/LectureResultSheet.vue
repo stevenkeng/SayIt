@@ -144,6 +144,7 @@ async function handlePolish(mode: "restart" | "resume") {
       <div class="space-y-1 px-4 pt-3 text-sm empty:hidden">
         <template v-if="missingCount > 0 && activeTab === 'raw'">
           <p class="text-warning">{{ $t("forkLecture.transcriptIncomplete", { count: missingCount }) }}</p>
+          <p v-if="file.isRestored" class="text-xs text-muted-foreground">{{ $t("forkLecture.restoredMissingHint") }}</p>
           <p v-if="lastFailure" class="text-xs break-all text-muted-foreground select-text">
             {{ $t("forkLecture.errorDetail", { detail: lastFailure }) }}
           </p>

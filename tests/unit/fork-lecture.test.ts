@@ -25,6 +25,7 @@ import {
   splitForPolish,
   type LecturePrepared,
 } from "../../src/lib/forkLecture";
+import { parseSavedLecture, SAVED_LECTURE_VERSION } from "../../src/lib/forkLectureSaved";
 
 const invokeMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({
@@ -931,5 +932,243 @@ describe("useForkLectureStore: export", () => {
     expect(openMock.mock.calls.at(-1)?.[0]).toMatchObject({ directory: true });
     expect(written).toEqual(["/out/a-逐字稿 (2).md", "/out/b-逐字稿.md", "/out/c-逐字稿.md"]);
     expect(result).toEqual({ directory: "/out", count: 3 });
+  });
+});
+
+// ── 存檔（重開 App 後讀回來）──
+
+/** 假的 lecture-results 資料夾：id → JSON */
+function fakeDisk() {
+  const files = new Map<string, string>();
+  return {
+    files,
+    handlers: {
+      fork_lecture_save_result: (args: { id: string; contents: string }) => {
+        files.set(args.id, args.contents);
+      },
+      fork_lecture_load_results: () => [...files.values()],
+      fork_lecture_delete_result: (args: { id: string }) => {
+        files.delete(args.id);
+      },
+    },
+  };
+}
+
+function commandCalls(command: string) {
+  return invokeMock.mock.calls.filter(([name]) => name === command);
+}
+
+/** 模擬重開 App：新的 store，讀回存檔 */
+async function restart() {
+  setActivePinia(createPinia());
+  const store = useForkLectureStore();
+  store.initModels();
+  await store.loadSavedResults();
+  return store;
+}
+
+describe("forkLectureSaved", () => {
+  const valid = {
+    version: SAVED_LECTURE_VERSION,
+    id: "abc-1",
+    savedAt: 1_000,
+    sourcePath: "/Users/me/線代.m4a",
+    name: "線代.m4a",
+    durationMs: 13 * MINUTE,
+    isTruncated: false,
+    parts: [
+      { startMs: 0, endMs: 6 * MINUTE, status: "done", text: "第一段。", isFromPreview: false, errorMessage: "", errorDetail: "" },
+    ],
+    segments: [],
+    spent: { stt: 0.01, polish: 0, hasUnknownPrice: false, requestsWithoutUsage: 0 },
+  };
+
+  it("reads a saved result back", () => {
+    expect(parseSavedLecture(JSON.stringify(valid))).toEqual(valid);
+  });
+
+  it("refuses broken JSON, another version, a part without text, an unknown status and an empty transcript", () => {
+    expect(parseSavedLecture("{")).toBeNull();
+    expect(parseSavedLecture(JSON.stringify({ ...valid, version: 99 }))).toBeNull();
+    expect(parseSavedLecture(JSON.stringify({ ...valid, parts: [{ ...valid.parts[0], text: undefined }] }))).toBeNull();
+    expect(parseSavedLecture(JSON.stringify({ ...valid, parts: [{ ...valid.parts[0], status: "queued" }] }))).toBeNull();
+    expect(parseSavedLecture(JSON.stringify({ ...valid, parts: [] }))).toBeNull();
+    expect(parseSavedLecture(JSON.stringify({ ...valid, spent: null }))).toBeNull();
+  });
+});
+
+describe("useForkLectureStore: saved results", () => {
+  it("saves a file when it is fully transcribed, and again with the cleanup when the cleanup finishes", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" }, disk.handlers);
+    enhanceTextMock.mockImplementation(async () => ({ text: "整理好的第一段。第三段。", usage: null }));
+    const store = useForkLectureStore();
+    store.initModels();
+    store.setPolishEnabled(true);
+    store.setLlmModel(HAIKU);
+    const file = await addOne(store);
+    await store.startRun();
+
+    const saveList = commandCalls("fork_lecture_save_result");
+    expect(saveList).toHaveLength(2);
+    expect(new Set(saveList.map(([, args]) => args.id))).toEqual(new Set([file.saved!.id]));
+    const saved = parseSavedLecture(disk.files.get(file.saved!.id)!)!;
+    expect(saved).toMatchObject({ sourcePath: "/Users/me/job1.m4a", name: "job1.m4a", durationMs: 13 * MINUTE });
+    expect(saved.parts.map((part) => part.status)).toEqual(["done", "skipped", "done"]);
+    expect(saved.segments.map((segment) => segment.text)).toEqual(["整理好的第一段。第三段。"]);
+    expect(store.storageError).toBe("");
+  });
+
+  it("does not save a file that stopped halfway, or a file with only a preview", async () => {
+    const disk = fakeDisk();
+    // 5 段：第 1 段金鑰錯讓整批停下，後面的段還在排隊
+    const chunks = Array.from({ length: 5 }, (_, index) => ({
+      index,
+      filePath: `/jobs/long/chunk-${index}.wav`,
+      startMs: index * 6 * MINUTE,
+      endMs: (index + 1) * 6 * MINUTE,
+      isSilent: false,
+    }));
+    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === "fork_lecture_prepare") {
+        return { jobId: "long", durationMs: 30 * MINUTE, decoder: "symphonia", isTruncated: false, chunks };
+      }
+      if (command === "retranscribe_from_file") {
+        if (args.filePath === "/jobs/long/chunk-0.wav") throw "Groq API returned error (401): invalid key";
+        return transcription("一段。");
+      }
+      const handler = (disk.handlers as Record<string, (input: never) => unknown>)[command];
+      return handler?.(args as never);
+    });
+    const store = useForkLectureStore();
+    store.initModels();
+    const file = await addOne(store, "/long.m4a");
+    await store.startRun();
+    expect(file.parts.some((part) => part.status === "queued")).toBe(true);
+    expect(commandCalls("fork_lecture_save_result")).toHaveLength(0);
+    expect(file.saved).toBeNull();
+  });
+
+  it("brings saved files back after a restart: view, export and clean up again, but never transcribe again", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" }, disk.handlers);
+    const first = useForkLectureStore();
+    first.initModels();
+    const original = await addOne(first);
+    await first.startRun();
+    const rawBefore = rawTranscriptOf(original);
+    const savedId = original.saved!.id;
+    const spentBefore = original.spent.stt;
+
+    const store = await restart();
+    await store.loadSavedResults();
+    expect(commandCalls("fork_lecture_load_results")).toHaveLength(1);
+    expect(store.fileList).toHaveLength(1);
+    const file = store.fileList[0];
+    expect(file).toMatchObject({ name: "job1.m4a", status: "ready", isRestored: true, saved: { id: savedId } });
+    expect(rawTranscriptOf(file)).toBe(rawBefore);
+    expect(file.spent.stt).toBeCloseTo(spentBefore);
+    expect(file.prepared?.durationMs).toBe(13 * MINUTE);
+    expect(canPreview(file)).toBe(false);
+    expect(store.estimate.fileCount).toBe(0);
+    expect(await store.startRun()).toBeNull();
+
+    enhanceTextMock.mockImplementation(async () => ({ text: "整理好的第一段。第三段。", usage: null }));
+    store.setPolishEnabled(true);
+    store.setLlmModel(HAIKU);
+    expect(store.estimate.fileCount).toBe(0);
+    await store.polishOne(file.id, "restart");
+    expect(polishedTranscriptOf(file)).toBe("整理好的第一段。第三段。");
+    expect(disk.files.size).toBe(1);
+    expect(parseSavedLecture(disk.files.get(savedId)!)!.segments).toHaveLength(1);
+
+    const again = await restart();
+    expect(isPolishFinished(again.fileList[0])).toBe(true);
+    expect(polishedTranscriptOf(again.fileList[0])).toBe("整理好的第一段。第三段。");
+  });
+
+  it("does not count a restored file's failed part as something to resend", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" }, disk.handlers);
+    const first = useForkLectureStore();
+    first.initModels();
+    const original = await addOne(first);
+    await first.startRun();
+    const saved = JSON.parse(disk.files.get(original.saved!.id)!);
+    saved.parts[2] = { ...saved.parts[2], status: "failed", text: "" };
+    disk.files.set(saved.id, JSON.stringify(saved));
+
+    const store = await restart();
+    expect(fileProgress(store.fileList[0]).failed).toBe(1);
+    expect(store.failedPartCount).toBe(0);
+    expect(store.estimate.fileCount).toBe(0);
+  });
+
+  it("deletes the saved result when a file is removed, and every saved result when all are cleared", async () => {
+    const disk = fakeDisk();
+    routeInvoke(
+      { "/jobs/a/chunk-000.wav": "A。", "/jobs/a/chunk-002.wav": "A。", "/jobs/b/chunk-000.wav": "B。", "/jobs/b/chunk-002.wav": "B。" },
+      disk.handlers,
+    );
+    const store = useForkLectureStore();
+    store.initModels();
+    await store.addFiles(["/a.m4a", "/b.m4a"]);
+    await store.startRun();
+    expect(store.savedFileCount).toBe(2);
+    const [aId, bId] = store.fileList.map((file) => file.saved!.id);
+
+    await store.removeFile(store.fileList[0].id);
+    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_delete_result", { id: aId });
+    await store.clearAll();
+    expect(invokeMock).toHaveBeenCalledWith("fork_lecture_delete_result", { id: bId });
+    expect(disk.files.size).toBe(0);
+    expect((await restart()).fileList).toEqual([]);
+  });
+
+  it("shows a message when a result cannot be saved, and skips saved files it cannot read", async () => {
+    routeInvoke(
+      { "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" },
+      {
+        fork_lecture_save_result: () => {
+          throw "LECTURE_FAILED: No space left on device";
+        },
+      },
+    );
+    const store = useForkLectureStore();
+    store.initModels();
+    const failed = await addOne(store);
+    await store.startRun();
+    expect(store.storageError).toContain("No space left on device");
+    expect(failed.saved).toBeNull();
+    expect(store.savedFileCount).toBe(0);
+
+    const disk = fakeDisk();
+    routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" }, disk.handlers);
+    setActivePinia(createPinia());
+    const writer = useForkLectureStore();
+    writer.initModels();
+    await addOne(writer);
+    await writer.startRun();
+    disk.files.set("broken", "{not json");
+    const reader = await restart();
+    expect(reader.fileList.map((file) => file.name)).toEqual(["job1.m4a"]);
+    expect(reader.storageError).toContain("1");
+  });
+
+  it("keeps a file the user added while the saved results were loading", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" }, disk.handlers);
+    const first = useForkLectureStore();
+    first.initModels();
+    await addOne(first);
+    await first.startRun();
+
+    setActivePinia(createPinia());
+    const store = useForkLectureStore();
+    store.initModels();
+    await addOne(store);
+    await store.loadSavedResults();
+    expect(store.fileList).toHaveLength(1);
+    expect(store.fileList[0].isRestored).toBe(false);
   });
 });

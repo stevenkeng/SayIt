@@ -46,6 +46,11 @@ const previewFileId = ref<string | null>(null);
 const resultFileId = ref<string | null>(null);
 const isConfirmOpen = ref(false);
 const wasStopped = ref(false);
+/** 刪除會刪到存檔時先確認：要移除的檔案 id，或 "all"＝全部清除 */
+const deleteTarget = ref<string | null>(null);
+
+// 重開 App 後讀回之前存的結果（只讀一次）
+void lecture.loadSavedResults();
 
 // 設定（含金鑰）在主視窗掛載之後才載入：哪些模型有金鑰一改變就重新預選；使用者選過的模型存在 localStorage，不會被換掉
 watch(
@@ -64,12 +69,13 @@ const canStart = computed(
 const isOnlyRetry = computed(
   () =>
     lecture.failedPartCount > 0 &&
-    lecture.fileList.filter((file) => fileProgress(file).failed > 0).length === lecture.estimate.fileCount,
+    lecture.fileList.filter((file) => !file.isRestored && fileProgress(file).failed > 0).length === lecture.estimate.fileCount,
 );
 const hasNothingToRun = computed(() => !lecture.isRunning && !lecture.isDecoding && lecture.estimate.fileCount === 0);
 
 const hasNotes = computed(
   () =>
+    !!lecture.storageError ||
     !!lecture.runError ||
     wasStopped.value ||
     !!feedback.message.value ||
@@ -194,6 +200,34 @@ async function runBatch() {
   });
 }
 
+const deleteTargetFile = computed(() =>
+  deleteTarget.value && deleteTarget.value !== "all" ? lecture.findFile(deleteTarget.value) ?? null : null,
+);
+
+/** 會刪到存檔就先確認，其他直接移除 */
+function requestRemove(file: LectureFile) {
+  if (file.saved) {
+    deleteTarget.value = file.id;
+    return;
+  }
+  void guarded(() => lecture.removeFile(file.id));
+}
+
+function requestClearAll() {
+  if (lecture.savedFileCount > 0) {
+    deleteTarget.value = "all";
+    return;
+  }
+  void guarded(() => lecture.clearAll());
+}
+
+function confirmDelete() {
+  const target = deleteTarget.value;
+  deleteTarget.value = null;
+  if (target === "all") void guarded(() => lecture.clearAll());
+  else if (target) void guarded(() => lecture.removeFile(target));
+}
+
 function previewFirstFromConfirm() {
   isConfirmOpen.value = false;
   previewFileId.value = firstPreviewable.value?.id ?? null;
@@ -240,7 +274,7 @@ async function handleExportAll() {
       <Card class="gap-0 py-0">
         <CardHeader class="flex flex-row items-center justify-between gap-2 px-4 py-2">
           <CardTitle class="text-base">{{ $t("forkLecture.filesTitle", { count: lecture.fileList.length }) }}</CardTitle>
-          <Button variant="ghost" size="sm" :disabled="lecture.isRunning" @click="guarded(() => lecture.clearAll())">
+          <Button variant="ghost" size="sm" :disabled="lecture.isRunning" data-testid="lecture-clear-all" @click="requestClearAll">
             <Trash2 class="mr-1 h-4 w-4" />{{ $t("forkLecture.clearAll") }}
           </Button>
         </CardHeader>
@@ -313,7 +347,8 @@ async function handleExportAll() {
                       :aria-label="file.status === 'decoding' ? $t('forkLecture.cancelDecode') : $t('forkLecture.remove')"
                       :title="file.status === 'decoding' ? $t('forkLecture.cancelDecode') : $t('forkLecture.remove')"
                       :disabled="lecture.runState?.fileId === file.id"
-                      @click="guarded(() => lecture.removeFile(file.id))"
+                      :data-testid="`lecture-remove-${file.id}`"
+                      @click="requestRemove(file)"
                     >
                       <X class="h-4 w-4" />
                     </Button>
@@ -335,6 +370,9 @@ async function handleExportAll() {
         </CardContent>
 
         <div v-if="hasNotes" class="space-y-2 border-t border-border px-4 py-3">
+          <p v-if="lecture.storageError" role="alert" class="text-sm text-destructive" data-testid="lecture-storage-error">
+            {{ lecture.storageError }}
+          </p>
           <div
             v-if="lecture.runError"
             role="alert"
@@ -416,6 +454,27 @@ async function handleExportAll() {
 
     <LecturePreviewDialog :file-id="previewFileId" @close="previewFileId = null" />
     <LectureResultSheet :file-id="resultFileId" @close="resultFileId = null" />
+
+    <AlertDialog :open="deleteTarget !== null" @update:open="(open: boolean) => { if (!open) deleteTarget = null }">
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {{ deleteTarget === "all" ? $t("forkLecture.clearSavedTitle") : $t("forkLecture.removeSavedTitle") }}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {{ deleteTarget === "all"
+              ? $t("forkLecture.clearSavedBody", { count: lecture.savedFileCount })
+              : $t("forkLecture.removeSavedBody", { name: deleteTargetFile?.name ?? "" }) }}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{{ $t("forkLecture.cancel") }}</AlertDialogCancel>
+          <Button variant="destructive" data-testid="lecture-confirm-delete" @click="confirmDelete">
+            <Trash2 class="mr-1 h-4 w-4" />{{ $t("forkLecture.confirmDelete") }}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
 
     <AlertDialog :open="isConfirmOpen" @update:open="isConfirmOpen = $event">
       <AlertDialogContent>

@@ -831,7 +831,7 @@
     "close": "关闭"
   },
   "forkLecture": {
-    "description": "把上课录音转成逐字稿，可以再生成润稿后的版本。所有文件共用下面的设置。",
+    "description": "把上课录音转成逐字稿，可以再生成润稿后的版本。所有文件共用下面的设置。转好的结果会存在这台电脑，重新打开 App 也还在。",
     "addFiles": "添加音频",
     "emptyTitle": "选择上课录音",
     "emptyBody": "可以一次选多个文件。开始之前可以先预览一段，看质量再决定要不要整个转。",
@@ -944,7 +944,11 @@
       "splitFailed": "切段失败：{detail}",
       "exportFailed": "导出失败：{detail}",
       "tooManySameName": "同名的文件太多：{name}",
-      "sttTimeout": "等太久没有响应（超时）。"
+      "sttTimeout": "等太久没有响应（超时）。",
+      "loadFailed": "读不到之前保存的结果：{detail}",
+      "savedSkipped": "有 {count} 个之前保存的结果读不了，已跳过。",
+      "saveFailed": "结果没有保存到这台电脑：{detail}。关闭 App 前请先导出。",
+      "deleteSavedFailed": "删除保存的结果失败：{detail}。重新打开 App 后这个文件可能会再出现。"
     },
     "nothingToRun": "都转好了。要转别的录音，按“添加音频”；结果按每一行的“查看”。",
     "resultMeta": "{duration}，已花 {amount}",
@@ -959,6 +963,12 @@
     "previewLengthOption": "{minutes} 分钟",
     "previewActualRange": "实际送出 {start}–{end}：起点和终点移到附近安静的地方，不会切在一句话中间。",
     "previewSilent": "这个范围没有声音，换一段再试。",
-    "errorDetail": "详细：{detail}"
+    "errorDetail": "详细：{detail}",
+    "removeSavedTitle": "移除这个文件？",
+    "removeSavedBody": "“{name}”的逐字稿和润稿会从这台电脑删除，无法恢复。需要的话请先导出。",
+    "clearSavedTitle": "全部清除？",
+    "clearSavedBody": "已保存的 {count} 个文件的逐字稿和润稿会从这台电脑删除，无法恢复。需要的话请先按“全部导出”。",
+    "confirmDelete": "删除",
+    "restoredMissingHint": "这是之前保存的结果，失败的段不能重发。要补上，请移除这个文件再重新加入（整个文件会重新转写、重新计费）。"
   }
 }
