@@ -1,7 +1,7 @@
 //! 跨平台開機自動啟動控制：
 //! - macOS 13+（正式 `.app` 打包）：使用原生 `SMAppService.mainApp`，讓項目直接以 `SayIt.app`
 //!   顯示於「系統設定 → 一般 → 登入項目與延伸功能 → 在登入時打開」，而非以開發者名稱藏在
-//!   「App 背景活動」底下；並於確認舊版 `~/Library/LaunchAgents/SayIt.plist` 獲准後遷移。
+//!   「App 背景活動」底下；並於確認舊版 `~/Library/LaunchAgents/<App 名稱>.plist` 獲准後遷移。
 //! - macOS < 13、非 `.app` 開發模式（`pnpm tauri dev`）、Windows／Linux：沿用 `tauri-plugin-autostart`。
 
 #[cfg(any(target_os = "macos", test))]
@@ -113,6 +113,13 @@ fn ensure_enabled(
     Err(serde_json::json!({ "code": code, "legacyEnabled": legacy_enabled }))
 }
 
+/// Fork：舊版啟動檔的檔名跟著 App 名稱（productName）走，與 tauri-plugin-autostart 寫出的一致。
+/// 寫死 `SayIt.plist` 會漏掉 fork 自己的 `SayIt Fork.plist`，還會刪掉同機上游 App 的啟動檔。
+#[cfg(any(target_os = "macos", test))]
+fn legacy_plist_file_name(app_name: &str) -> String {
+    format!("{app_name}.plist")
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn remove_legacy_plist(ops: &impl AutoStartOps) -> Result<(), String> {
     if ops.legacy_status()?.is_some() {
@@ -140,7 +147,7 @@ fn set_enabled_with_sm(ops: &impl AutoStartOps, enabled: bool) -> Result<(), ser
 
 #[cfg(target_os = "macos")]
 mod macos_sm {
-    use super::{is_bundled_macos_app, AutoStartOps, SmAppServiceStatus};
+    use super::{is_bundled_macos_app, legacy_plist_file_name, AutoStartOps, SmAppServiceStatus};
     use objc::rc::{autoreleasepool, StrongPtr};
     use objc::runtime::{Class, Object, BOOL, NO};
     use std::ffi::CStr;
@@ -226,7 +233,8 @@ mod macos_sm {
                 .path()
                 .home_dir()
                 .map_err(|err| err.to_string())?
-                .join("Library/LaunchAgents/SayIt.plist");
+                .join("Library/LaunchAgents")
+                .join(legacy_plist_file_name(&app.package_info().name));
             Ok(Self { app, plist })
         }
     }
@@ -665,6 +673,12 @@ mod tests {
             assert_eq!(ops.register_calls.get(), 0);
             assert!(ops.legacy_enabled.get());
         }
+    }
+
+    #[test]
+    fn legacy_plist_follows_the_app_name() {
+        assert_eq!(legacy_plist_file_name("SayIt Fork"), "SayIt Fork.plist");
+        assert_eq!(legacy_plist_file_name("SayIt"), "SayIt.plist");
     }
 
     #[test]
