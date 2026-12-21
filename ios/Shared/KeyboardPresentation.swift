@@ -50,15 +50,6 @@ enum KeyboardPresentation {
         }
     }
 
-    static func previousWordDeleteCount(context: String?, selectedText: String?) -> Int {
-        if let selectedText, !selectedText.isEmpty { return 1 }
-        return PreviousWordDeletion.count(in: context)
-    }
-
-    static func canRespeak(selectedText: String?) -> Bool {
-        !(selectedText ?? "").isEmpty
-    }
-
     static func pendingRecordingTitle(seconds: Int) -> String {
         "上一段沒送出（\(seconds / 60) 分 \(seconds % 60) 秒）"
     }
@@ -108,5 +99,94 @@ enum KeyboardPresentation {
             let phase = distance * 1.7
             return shape * level * (0.72 + 0.28 * sin(2 * .pi * frequency * time + phase))
         }
+    }
+}
+
+/// 僅保存最近一次語音尾逗號，手動輸入和長按候選不建立記號。
+struct VoiceComma {
+    private let document: UUID
+    private let suffix: String
+
+    init?(document: UUID, text: String, previous: String?, after: String?) {
+        guard text.hasSuffix("，"), let previous, let after, after != previous,
+              after.hasSuffix(previous.suffix(20) + text) else { return nil }
+        self.document = document
+        // 首次確認插入邊界後，宿主回呼可能只保留游標前的短片段。
+        suffix = String(after.suffix(20))
+    }
+
+    func revalidated(document: UUID, before: String?, selected: String?) -> Self? {
+        guard self.document == document, selected?.isEmpty != false,
+              before?.hasSuffix(suffix) == true else { return nil }
+        return self
+    }
+}
+
+extension KeyboardPresentation {
+    static func showsVoicePunctuation(for state: RecordingSession.State) -> Bool {
+        switch state {
+        case .idle, .inserted, .readyToInsert: return true
+        case .recording, .transcribing, .error: return false
+        }
+    }
+
+    static let punctuation = ["。", "？", "！", "、"]
+
+    static func candidate(at point: CGPoint, key: CGRect, menu: CGRect) -> String? {
+        if key.contains(point) { return "。" }
+        guard menu.contains(point) else { return nil }
+        return punctuation[Int((point.x - menu.minX) / (menu.width / CGFloat(punctuation.count)))]
+    }
+
+    static func fitsCaption(width: CGFloat, icon: CGFloat, text: CGFloat) -> Bool {
+        icon + ceil(text) + 2 * KeyboardTokens.Layout.capsuleGap <= width
+    }
+
+    static func recordingFit(width: CGFloat, send: CGFloat, arrow: CGFloat) -> (bars: Int, arrow: Bool) {
+        typealias L = KeyboardTokens.Layout
+        let remaining = width - 2 * L.capsuleGap - send - arrow - L.sendGap
+        let count = Int((remaining + L.waveGap) / (L.waveWidth + L.waveGap))
+        return (min(L.waveCount, max(5, count)), count >= 5)
+    }
+}
+
+/// 只在刪除後的同一個插入點允許復原。宿主可能分段提供前文。
+struct ClearUndo {
+    let text: String
+    private let document: UUID
+    private let before: String?
+    private let after: String?
+    private let deadline: TimeInterval
+
+    init?(document: UUID, selected: String?, after: @autoclosure () -> String?,
+          read: () -> String?, delete: () -> Void,
+          now: @autoclosure () -> TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard (selected ?? "").isEmpty else { return nil }
+        var context = read()
+        var removed = ""
+        var remaining = 10_000
+        // 有些宿主一次只給一段前文，批數要夠清完多段的備忘錄；總字數另有上限。
+        for _ in 0..<50 {
+            guard let batch = context, !batch.isEmpty else { break }
+            let suffix = batch.suffix(remaining)
+            for _ in suffix { delete() }
+            removed.insert(contentsOf: suffix, at: removed.startIndex)
+            remaining -= suffix.count
+            context = read()
+            if remaining == 0 || context == batch { break }
+        }
+        // 沒清空就不給復原：游標前還有字時，別處可能有一模一樣的前後文，復原會插錯位置。
+        guard !removed.isEmpty, (context ?? "").isEmpty else { return nil }
+        text = removed
+        self.document = document
+        before = context
+        self.after = after()
+        deadline = now() + 5
+    }
+
+    func matches(document: UUID, before: String?, after: String?, selected: String?,
+                 now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        now < deadline && self.document == document && self.before == before &&
+            self.after == after && (selected ?? "").isEmpty
     }
 }

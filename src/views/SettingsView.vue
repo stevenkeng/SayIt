@@ -3,6 +3,7 @@ import PermissionHealthCard from "@/components/PermissionHealthCard.vue";
 import { GROQ_KEYS_URL, GROQ_KEY_TUTORIAL_URL } from "../composables/groqKeyOnboarding";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useEventListener } from "@vueuse/core";
 import { invoke } from "@tauri-apps/api/core";
 import {
   useSettingsStore,
@@ -125,6 +126,7 @@ const { t } = useI18n();
 
 // ── 快捷鍵設定 ──────────────────────────────────────────────
 const isMac = navigator.userAgent.includes("Mac");
+const isWindows = navigator.userAgent.includes("Windows");
 const showKeychainConflictNotice = ref(false);
 const isRefreshingApiKeys = ref(false);
 
@@ -969,10 +971,17 @@ async function handleOpenLogFolder() {
 const autoStartFeedback = useFeedbackMessage();
 const isTogglingAutoStart = ref(false);
 
+useEventListener("focus", () => {
+  if (settingsStore.autoStartHint === "requiresApproval") {
+    settingsStore.loadAutoStartStatus();
+  }
+});
+
 async function handleToggleAutoStart() {
   try {
     isTogglingAutoStart.value = true;
     await settingsStore.toggleAutoStart();
+    if (settingsStore.autoStartHint) return;
     autoStartFeedback.show(
       "success",
       settingsStore.isAutoStartEnabled ? t("settings.app.autoStartEnabled") : t("settings.app.autoStartDisabled"),
@@ -1256,7 +1265,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <p class="text-xs text-muted-foreground">
-            {{ $t("settings.hotkey.systemKeyHint") }}
+            {{ $t(isWindows ? "settings.hotkey.systemKeyHintWindows" : "settings.hotkey.systemKeyHint") }}
           </p>
           <!-- gh-30：錄製從空集合起算，錄製前就按住的鍵不算 -->
           <p v-if="isRecording" class="text-xs text-muted-foreground">
@@ -2334,6 +2343,9 @@ onBeforeUnmount(() => {
           <div>
             <Label for="auto-start">{{ $t("settings.app.autoStart") }}</Label>
             <p class="text-sm text-muted-foreground">{{ $t("settings.app.autoStartDescription") }}</p>
+            <p v-if="settingsStore.autoStartHint" role="status" class="text-sm text-muted-foreground">
+              {{ $t(`settings.app.autoStartHint.${settingsStore.autoStartHint}`) }}
+            </p>
           </div>
           <Switch
             id="auto-start"

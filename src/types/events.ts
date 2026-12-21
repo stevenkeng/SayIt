@@ -1,6 +1,8 @@
 import type { HudStatus, TriggerMode } from "./index";
 import type { TranscriptionRecord } from "./transcription";
 
+export type MainWindowVisibilityPayload = boolean;
+
 export interface VoiceFlowStateChangedPayload {
   status: HudStatus;
   message: string;
@@ -94,4 +96,8 @@ export interface RecordingCapturedPayload {
 
 export interface RecordingRejectedPayload {
   reason: string;
+}
+
+export interface SyncSentPayload {
+  sid: string;
 }

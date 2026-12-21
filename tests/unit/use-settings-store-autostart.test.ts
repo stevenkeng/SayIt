@@ -1,15 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 
-const mockIsEnabled = vi.fn();
-const mockEnable = vi.fn();
-const mockDisable = vi.fn();
-
-vi.mock("@tauri-apps/plugin-autostart", () => ({
-  isEnabled: mockIsEnabled,
-  enable: mockEnable,
-  disable: mockDisable,
-}));
+const mockInvoke = vi.fn();
 
 const mockStoreGet = vi.fn();
 const mockStoreSet = vi.fn();
@@ -26,7 +18,7 @@ vi.mock("@tauri-apps/plugin-store", () => ({
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn().mockResolvedValue(undefined),
+  invoke: (...args: unknown[]) => mockInvoke(...args),
 }));
 
 vi.mock("../../src/composables/useTauriEvents", () => ({
@@ -37,9 +29,7 @@ vi.mock("../../src/composables/useTauriEvents", () => ({
 describe("useSettingsStore — 自啟動功能", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
-    mockIsEnabled.mockReset();
-    mockEnable.mockReset();
-    mockDisable.mockReset();
+    mockInvoke.mockReset();
     mockStoreGet.mockReset();
     mockStoreSet.mockReset();
     mockStoreSave.mockReset();
@@ -49,11 +39,97 @@ describe("useSettingsStore — 自啟動功能", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  it.each(["requiresApproval", "notFound", "notRegistered"])(
+    "讀取與啟用遇到 %s 時保留提示，成功後清除",
+    async (status) => {
+      const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+      const store = useSettingsStore();
+      mockInvoke.mockResolvedValueOnce(true).mockRejectedValueOnce({ code: status, legacyEnabled: false })
+        .mockResolvedValueOnce(false).mockRejectedValueOnce({ code: status, legacyEnabled: false })
+        .mockResolvedValueOnce(undefined);
+      await store.loadAutoStartStatus();
+      await store.loadAutoStartStatus();
+      expect(store.isAutoStartEnabled).toBe(false);
+      expect(store.autoStartHint).toBe(status);
+      await store.loadAutoStartStatus();
+      expect(store.autoStartHint).toBe("");
+      await store.toggleAutoStart();
+      expect(store.isAutoStartEnabled).toBe(false);
+      expect(store.autoStartHint).toBe(status);
+      await store.toggleAutoStart();
+      expect(store.autoStartHint).toBe("");
+      expect(store.isAutoStartEnabled).toBe(true);
+    },
+  );
+
+  it("新項目待核准但舊服務有效時仍可關閉", async () => {
+    const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+    const store = useSettingsStore();
+    mockInvoke.mockRejectedValue({ code: "requiresApproval", legacyEnabled: true });
+    await store.loadAutoStartStatus();
+    await store.loadAutoStartStatus();
+    expect(store.isAutoStartEnabled).toBe(true);
+    expect(store.autoStartHint).toBe("requiresApproval");
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await store.toggleAutoStart();
+    expect(mockInvoke).toHaveBeenLastCalledWith("set_auto_start_enabled", { enabled: false });
+    expect(store.isAutoStartEnabled).toBe(false);
+    expect(store.autoStartHint).toBe("");
+  });
+
+  it("刪除失敗時保留開啟狀態並交給畫面顯示錯誤", async () => {
+    const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+    const store = useSettingsStore();
+    mockInvoke.mockResolvedValueOnce(true).mockRejectedValueOnce("Permission denied");
+    await store.loadAutoStartStatus();
+    await expect(store.toggleAutoStart()).rejects.toBe("Permission denied");
+    expect(store.isAutoStartEnabled).toBe(true);
+  });
+
+  it("macOS 舊版或開發模式首次啟用失敗，重啟仍會重試 plugin", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+    const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+    mockStoreGet.mockImplementation(() => mockStoreSet.mock.calls[0]?.[1]);
+    mockInvoke.mockRejectedValueOnce("plugin failed").mockResolvedValueOnce(true);
+
+    await useSettingsStore().initializeAutoStart();
+    expect(mockStoreSet).not.toHaveBeenCalled();
+    setActivePinia(createPinia());
+    await useSettingsStore().initializeAutoStart();
+    expect(mockInvoke.mock.calls).toEqual([
+      ["get_auto_start_enabled", { initialize: true }],
+      ["get_auto_start_enabled", { initialize: true }],
+    ]);
+    expect(useSettingsStore().isAutoStartEnabled).toBe(true);
+  });
+
+  it("SMAppService 先保存首次嘗試，失敗後手動開關再重啟也不會自動開啟", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+    const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+    const store = useSettingsStore();
+    mockStoreGet.mockResolvedValueOnce(null).mockResolvedValueOnce(true);
+    mockInvoke.mockRejectedValueOnce("denied").mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined).mockResolvedValueOnce(false);
+    await store.initializeAutoStart();
+    expect(mockStoreSet).not.toHaveBeenCalled();
+    await store.toggleAutoStart();
+    await store.toggleAutoStart();
+    await store.initializeAutoStart();
+    expect(mockInvoke.mock.calls).toEqual([
+      ["get_auto_start_enabled", { initialize: true }],
+      ["set_auto_start_enabled", { enabled: true }],
+      ["set_auto_start_enabled", { enabled: false }],
+      ["get_auto_start_enabled"],
+    ]);
+    expect(store.isAutoStartEnabled).toBe(false);
   });
 
   describe("loadAutoStartStatus", () => {
     it("[P0] 應讀取當前自啟動狀態 — 已啟用", async () => {
-      mockIsEnabled.mockResolvedValue(true);
+      mockInvoke.mockResolvedValue(true);
 
       const { useSettingsStore } = await import(
         "../../src/stores/useSettingsStore"
@@ -61,11 +137,12 @@ describe("useSettingsStore — 自啟動功能", () => {
       const store = useSettingsStore();
       await store.loadAutoStartStatus();
 
+      expect(mockInvoke).toHaveBeenCalledWith("get_auto_start_enabled");
       expect(store.isAutoStartEnabled).toBe(true);
     });
 
     it("[P0] 應讀取當前自啟動狀態 — 未啟用", async () => {
-      mockIsEnabled.mockResolvedValue(false);
+      mockInvoke.mockResolvedValue(false);
 
       const { useSettingsStore } = await import(
         "../../src/stores/useSettingsStore"
@@ -73,11 +150,12 @@ describe("useSettingsStore — 自啟動功能", () => {
       const store = useSettingsStore();
       await store.loadAutoStartStatus();
 
+      expect(mockInvoke).toHaveBeenCalledWith("get_auto_start_enabled");
       expect(store.isAutoStartEnabled).toBe(false);
     });
 
-    it("[P0] isEnabled 失敗應靜默處理", async () => {
-      mockIsEnabled.mockRejectedValue(new Error("Permission denied"));
+    it("[P0] get_auto_start_enabled 失敗應靜默處理", async () => {
+      mockInvoke.mockRejectedValue(new Error("Permission denied"));
 
       const { useSettingsStore } = await import(
         "../../src/stores/useSettingsStore"
@@ -91,9 +169,10 @@ describe("useSettingsStore — 自啟動功能", () => {
   });
 
   describe("toggleAutoStart", () => {
-    it("[P0] 啟用 → 關閉：應呼叫 disable", async () => {
-      mockIsEnabled.mockResolvedValue(true);
-      mockDisable.mockResolvedValue(undefined);
+    it("[P0] 啟用 → 關閉：應呼叫 set_auto_start_enabled(false)", async () => {
+      mockInvoke
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(undefined);
 
       const { useSettingsStore } = await import(
         "../../src/stores/useSettingsStore"
@@ -104,13 +183,16 @@ describe("useSettingsStore — 自啟動功能", () => {
 
       await store.toggleAutoStart();
 
-      expect(mockDisable).toHaveBeenCalledOnce();
+      expect(mockInvoke).toHaveBeenLastCalledWith("set_auto_start_enabled", {
+        enabled: false,
+      });
       expect(store.isAutoStartEnabled).toBe(false);
     });
 
-    it("[P0] 關閉 → 啟用：應呼叫 enable", async () => {
-      mockIsEnabled.mockResolvedValue(false);
-      mockEnable.mockResolvedValue(undefined);
+    it("[P0] 關閉 → 啟用：應呼叫 set_auto_start_enabled(true)", async () => {
+      mockInvoke
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(undefined);
 
       const { useSettingsStore } = await import(
         "../../src/stores/useSettingsStore"
@@ -121,13 +203,16 @@ describe("useSettingsStore — 自啟動功能", () => {
 
       await store.toggleAutoStart();
 
-      expect(mockEnable).toHaveBeenCalledOnce();
+      expect(mockInvoke).toHaveBeenLastCalledWith("set_auto_start_enabled", {
+        enabled: true,
+      });
       expect(store.isAutoStartEnabled).toBe(true);
     });
 
     it("[P0] toggle 失敗應拋出錯誤", async () => {
-      mockIsEnabled.mockResolvedValue(false);
-      mockEnable.mockRejectedValue(new Error("System error"));
+      mockInvoke
+        .mockResolvedValueOnce(false)
+        .mockRejectedValueOnce(new Error("System error"));
 
       const { useSettingsStore } = await import(
         "../../src/stores/useSettingsStore"
@@ -146,7 +231,7 @@ describe("useSettingsStore — 自啟動功能", () => {
         if (key === "hasInitAutoStart") return null;
         return null;
       });
-      mockEnable.mockResolvedValue(undefined);
+      mockInvoke.mockResolvedValue(undefined);
 
       const { useSettingsStore } = await import(
         "../../src/stores/useSettingsStore"
@@ -154,7 +239,9 @@ describe("useSettingsStore — 自啟動功能", () => {
       const store = useSettingsStore();
       await store.initializeAutoStart();
 
-      expect(mockEnable).toHaveBeenCalledOnce();
+      expect(mockInvoke).toHaveBeenCalledWith("set_auto_start_enabled", {
+        enabled: true,
+      });
       expect(mockStoreSet).toHaveBeenCalledWith("hasInitAutoStart", true);
       expect(mockStoreSave).toHaveBeenCalled();
       expect(store.isAutoStartEnabled).toBe(true);
@@ -165,7 +252,7 @@ describe("useSettingsStore — 自啟動功能", () => {
         if (key === "hasInitAutoStart") return true;
         return null;
       });
-      mockIsEnabled.mockResolvedValue(true);
+      mockInvoke.mockResolvedValue(true);
 
       const { useSettingsStore } = await import(
         "../../src/stores/useSettingsStore"
@@ -173,8 +260,8 @@ describe("useSettingsStore — 自啟動功能", () => {
       const store = useSettingsStore();
       await store.initializeAutoStart();
 
-      expect(mockEnable).not.toHaveBeenCalled();
-      expect(mockIsEnabled).toHaveBeenCalledOnce();
+      expect(mockInvoke).toHaveBeenCalledOnce();
+      expect(mockInvoke).toHaveBeenCalledWith("get_auto_start_enabled");
       expect(store.isAutoStartEnabled).toBe(true);
     });
 

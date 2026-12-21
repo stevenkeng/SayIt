@@ -189,7 +189,6 @@ final class RecordingUploadTests: XCTestCase {
         XCTAssertEqual(session.pendingDuration, 0, "一個完整樣本也要顯示待重送列")
         XCTAssertFalse(session.canBegin)
         XCTAssertFalse(session.begin(id: UUID()))
-        XCTAssertFalse(session.begin(id: UUID(), replacesSelection: true))
         XCTAssertEqual(try Data(contentsOf: file), Data([1, 0]))
         let pcmFiles = try FileManager.default.contentsOfDirectory(at: file.deletingLastPathComponent(), includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "pcm" }
@@ -212,9 +211,81 @@ final class RecordingUploadTests: XCTestCase {
                 read: readValue, network: network) { _, _, _ in XCTFail("不應 HTTP") })
             XCTAssertEqual(RecordingHTTP.requests, 0)
             XCTAssertEqual(try Data(contentsOf: file), bytes)
-            XCTAssertFalse(rebuilt.begin(id: UUID(), replacesSelection: true))
+            XCTAssertFalse(rebuilt.begin(id: UUID()))
             XCTAssertNotNil(rebuilt.pendingDuration)
         }
+    }
+
+    @MainActor func testUnreadableCloudSnapshotStillTranscribes() async throws {
+        let vault = FakeSyncKeychain()
+        let store = SyncStore(keychain: vault, container: nil)
+        vault.values = [.apiKey: "fixture", .consent: "agreed"]
+        let bundle = try testBundle(settings: ["llmProvider": "groq", "llmModel": "openai/gpt-oss-20b"])
+        let snapshot = try testPrompts().convert(bundle, previous: nil, at: Date()).content.snapshot
+        let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        let unknown = json.replacingOccurrences(of: #""provider":"groq""#, with: #""provider":"unknown""#)
+        let newer = json.replacingOccurrences(of: #""version":1"#, with: #""version":2"#)
+        XCTAssertNotEqual(unknown, json)
+        XCTAssertNotEqual(newer, json)
+        for value in [unknown, newer, json] {
+            vault.values[.snapshot] = value
+            vault.onRead = { [unowned vault] in
+                vault.locked = value == json && vault.reads.last == .snapshot
+            }
+            let request = try SpeechRequest(.record, store: store)
+            XCTAssertNil(request.prompt)
+            XCTAssertNil(request.snapshot)
+            var session = recorded()
+            let id = try XCTUnwrap(session.id)
+            XCTAssertNotNil(session.finish(id: id, reason: .userStop))
+            let done = expectation(description: "只轉文字")
+            XCTAssertNotNil(try session.upload(id: id, hasFullAccess: true, read: request.read,
+                network: transport(), snapshot: request.snapshot, analysis: .success(nil)) { data, _, _ in
+                    XCTAssertEqual(try? GroqTranscription.readResponse(data: data ?? Data(), status: 200), "完成")
+                    done.fulfill()
+                })
+            await fulfillment(of: [done], timeout: 5)
+            XCTAssertEqual(RecordingHTTP.requests, 1)
+            let result = await TextEnhancement.process(raw: "完成", snapshot: request.snapshotResult,
+                read: request.read, isCurrent: { true }, hasFullAccess: { true })
+            XCTAssertEqual(result, .init(text: "完成", reason: "無法讀取 Mac 設定"))
+        }
+    }
+
+    @MainActor func testRetryDisclosureResumeAndSourceChangeBeforeHTTP() async throws {
+        let network = transport()
+        var session = recorded()
+        session.preserve()
+        let file = try XCTUnwrap(session.audioURL)
+        let bytes = try Data(contentsOf: file)
+        let vault = FakeSyncKeychain()
+        let store = SyncStore(keychain: vault, container: file.deletingLastPathComponent())
+        _ = try await store.apply(testBundle(), prompts: testPrompts(), isCurrent: { true }) { _ in .verified }
+        var request = try SpeechRequest(.retry(file), store: store)
+        XCTAssertTrue(try request.answer(true))
+        XCTAssertFalse(try request.answer(false))
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertTrue(try request.answer(true))
+        XCTAssertNil(request.prompt)
+        for duringAssembly in [false, true] {
+            try store.selectScan(duringAssembly)
+            XCTAssertThrowsError(try session.upload(id: UUID(), hasFullAccess: true, read: request.read,
+                network: network, snapshot: request.snapshot, onStage: { stage in
+                    if stage == "組包後" { try? store.selectScan(false) }
+                }) { _, _, _ in XCTFail() }) { XCTAssertEqual($0 as? SyncError, .sourceChanged) }
+            XCTAssertEqual(RecordingHTTP.requests, 0)
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+            XCTAssertNotNil(session.pendingDuration)
+        }
+        try store.selectScan(true)
+        var fresh = try SpeechRequest(.retry(file), store: store)
+        XCTAssertTrue(try fresh.answer(true))
+        XCTAssertNil(fresh.prompt)
+        let done = expectation(description: "重送原檔")
+        XCTAssertNotNil(try session.upload(id: UUID(), hasFullAccess: true, read: fresh.read, network: network,
+            snapshot: fresh.snapshot) { _, _, _ in done.fulfill() })
+        await fulfillment(of: [done], timeout: 5)
+        XCTAssertEqual(RecordingHTTP.requests, 1)
     }
 
     func testActual401IsOneRequestNoAutomaticRetryAndStillRecoverable() throws {

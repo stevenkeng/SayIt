@@ -1,5 +1,6 @@
 pub mod audio_control;
 pub mod audio_recorder;
+pub mod autostart;
 pub mod clipboard_paste;
 pub mod fork_lecture;
 pub mod fork_stt;

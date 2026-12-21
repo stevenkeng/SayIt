@@ -6,22 +6,23 @@ import Darwin
 final class KeyboardViewController: UIInputViewController {
     private let capture = WebAudioCapture()
     private let keychain = SharedKeychain()
+    private var voiceComma: VoiceComma?
     private var recording = RecordingSession()
     private let surface = KeyboardSurface()
     private let monitor = NWPathMonitor()
     private var isOnline = true
     private var microphoneDenied = false
     private var issue: KeyboardEnvironmentIssue?
-    private var consent = false
-    private var consentProvider: EnhancementProvider?
-    private var recordingSnapshot: Result<IosSnapshot?, Error> = .success(nil)
+    private lazy var store = SyncStore(keychain: keychain)
+    private var speech: SpeechRequest?
     private var enhancementTask: Task<Void, Never>?
     private var enhancementNotice: String?
     private var enhancementNoticeUntil: Date?
-    private var consentReplacesSelection = false
     private var notice: String?
     private var mode: KeyboardPresentation.Mode = .voice
-    private var isFix = false
+    private var clearUndo: ClearUndo? {
+        didSet { surface.clearKey?.updateTitle(clearUndo == nil ? "全刪" : "復原") }
+    }
     private var characterPage = 0
     private var isShifted = false
     private let recordWriter = LocalRecordWriter()
@@ -122,7 +123,7 @@ final class KeyboardViewController: UIInputViewController {
                     self.render()
                 }
                 self.recording.observe(.document(self.textDocumentProxy.documentIdentifier))
-                self.surface.updateSelection(self.textDocumentProxy.selectedText)
+                self.validateClearUndo()
                 if let began = self.recordingBegan {
                     let seconds = Int(Date().timeIntervalSince(began))
                     self.surface.updateTime(seconds)
@@ -138,6 +139,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         ticker?.invalidate(); ticker = nil
+        voiceComma = nil
+        clearUndo = nil
         surface.stopRepeating()
         invalidate(reason: .keyboardHidden)
         super.viewWillDisappear(animated)
@@ -156,7 +159,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func refreshEnvironment() {
         issue = KeyboardEnvironmentIssue.first(hasFullAccess: hasFullAccess,
-            key: Result { try keychain.read(.apiKey) }, microphoneDenied: microphoneDenied, isOnline: isOnline)
+            key: Result { try store.read(.apiKey) }, microphoneDenied: microphoneDenied, isOnline: isOnline)
         // 沒有完整取用就不載入收音頁；基本按鍵不依賴 WebKit。
         if hasFullAccess && !captureAttached {
             captureAttached = true
@@ -165,13 +168,13 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func render() {
-        surface.render(mode: mode, isFix: isFix, page: characterPage, shifted: isShifted,
-            state: recording.state, issue: issue, consent: consent, notice: notice,
+        surface.render(mode: mode, page: characterPage, shifted: isShifted,
+            state: recording.state, issue: issue, prompt: speech?.prompt, notice: notice,
             returnTitle: KeyboardPresentation.returnTitle(rawValue: textDocumentProxy.returnKeyType?.rawValue),
-            globe: showsGlobe, selectedText: textDocumentProxy.selectedText,
-            replacesSelection: recording.replacesSelection, consentProvider: consentProvider,
+            globe: showsGlobe,
             enhancementNotice: enhancementNotice, pendingDuration: recording.pendingDuration,
-            canBeginRecording: recording.canBegin)
+            canBeginRecording: recording.canBegin, isEnhancing: enhancementTask != nil)
+        if clearUndo != nil { surface.clearKey?.updateTitle("復原") }
         if let began = recordingBegan { surface.updateTime(Int(Date().timeIntervalSince(began))) }
     }
 
@@ -192,82 +195,99 @@ final class KeyboardViewController: UIInputViewController {
         }
         notice = nil
         switch action {
+        case .period, .text, .delete, .cursor, .returnKey, .microphone, .insert: clearUndo = nil
+        default: break
+        }
+        switch action {
+        case .period:
+            let proxy = textDocumentProxy
+            revalidateVoiceComma()
+            let replace = voiceComma != nil
+            voiceComma = nil
+            if replace { proxy.deleteBackward() }
+            proxy.insertText("。")
         case .text(let text):
+            voiceComma = nil
             textDocumentProxy.insertText(text)
             if isShifted { isShifted = false; render() }
-        case .delete: textDocumentProxy.deleteBackward()
-        case .word:
-            let count = KeyboardPresentation.previousWordDeleteCount(context: textDocumentProxy.documentContextBeforeInput,
-                                                                      selectedText: textDocumentProxy.selectedText)
-            for _ in 0..<count { textDocumentProxy.deleteBackward() }
-        case .cursor(let offset): textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+        case .delete: voiceComma = nil; textDocumentProxy.deleteBackward()
+        case .clearOrUndo:
+            voiceComma = nil
+            let proxy = textDocumentProxy
+            if clearUndo != nil {
+                validateClearUndo()
+                let text = clearUndo?.text
+                clearUndo = nil
+                if let text { proxy.insertText(text) }
+            } else {
+                clearUndo = ClearUndo(document: proxy.documentIdentifier, selected: proxy.selectedText,
+                                      after: proxy.documentContextAfterInput,
+                                      read: { proxy.documentContextBeforeInput }, delete: { proxy.deleteBackward() })
+            }
+        case .cursor(let offset): voiceComma = nil; textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
         case .returnKey:
+            voiceComma = nil
             #if SAYIT_EXPERIMENT
             experiment.measureReturn { self.textDocumentProxy.insertText("\n") }
             #else
             textDocumentProxy.insertText("\n")
             #endif
         case .mode(let value): mode = value; render()
-        case .tab(let value): isFix = value; render()
         case .shift: isShifted.toggle(); render()
         case .characters(let value): characterPage = value; isShifted = false; render()
         case .microphone:
             if recording.state == .recording { capture.stop(reason: .userStop) }
             else { requestRecording() }
-        case .respeakSelection:
-            guard KeyboardPresentation.canRespeak(selectedText: textDocumentProxy.selectedText) else {
-                surface.updateSelection(textDocumentProxy.selectedText); return
-            }
-            requestRecording(replacesSelection: true)
         case .retry:
-            let id = UUID()
-            recordDurationMs = recording.sampleCount * 1000 / RecordingSession.sampleRate
-            recordingSnapshot = Result { try IosSyncedSettings.snapshot(read: keychain.read) }
-            upload(id: id)
+            guard let file = recording.audioURL, recording.pendingDuration != nil else { return }
+            prepare(.retry(file))
         case .cancel: invalidate(reason: .cancelled); render()
         case .insert: insertResult(); render()
         case .typing: mode = .typing; render()
         case .hideKeyboard: dismissKeyboard()
-        case .acceptConsent:
-            do {
-                if let provider = consentProvider { try keychain.write(IosSyncedSettings.recordingConsent(try keychain.read(.enhanceConsent), provider: provider, agreed: true), for: .enhanceConsent) }
-                else { try keychain.write("agreed", for: .consent) }
-                consent = false
-                requestRecording(replacesSelection: consentReplacesSelection)
-            } catch { notice = error.localizedDescription; consent = false; render() }
-        case .dismissConsent:
-            if let provider = consentProvider {
-                do {
-                    try keychain.write(IosSyncedSettings.recordingConsent(try keychain.read(.enhanceConsent), provider: provider, agreed: false), for: .enhanceConsent)
-                    requestRecording(replacesSelection: consentReplacesSelection)
-                } catch { notice = error.localizedDescription; consent = false; consentProvider = nil; render() }
-            } else { consent = false; render() }
+        case .acceptConsent: answer(true)
+        case .dismissConsent: answer(false)
         }
     }
 
-    private func requestRecording(replacesSelection: Bool = false) {
+    private func requestRecording() {
         guard recording.canBegin else { mode = .voice; render(); return }
+        prepare(.record)
+    }
+
+    private func prepare(_ action: SpeechRequest.Action) {
         invalidate(reason: .pageHidden)
         mode = .voice
         refreshEnvironment()
-        guard issue == nil else { render(); return }
-        recordingSnapshot = Result { try IosSyncedSettings.snapshot(read: keychain.read) }
-        do {
-            consentReplacesSelection = replacesSelection
-            if try keychain.read(.consent) != "agreed" { consent = true }
-            else if let snapshot = try? recordingSnapshot.get(),
-                    IosSyncedSettings.needsEnhancementConsent(provider: snapshot.provider, value: try keychain.read(.enhanceConsent)) {
-                consent = true
-                consentProvider = snapshot.provider
-            } else { beginRecording(replacesSelection: replacesSelection); return }
-        } catch { notice = error.localizedDescription }
-        render()
+        if case .record = action, issue != nil { render(); return }
+        do { resume(try SpeechRequest(action, store: store)) }
+        catch { notice = error.localizedDescription; render() }
     }
 
-    private func beginRecording(replacesSelection: Bool) {
+    private func answer(_ agreed: Bool) {
+        guard var request = speech else { return }
+        speech = nil
+        do {
+            if try request.answer(agreed) { resume(request) }
+            else { render() }
+        } catch { notice = error.localizedDescription; render() }
+    }
+
+    private func resume(_ request: SpeechRequest) {
+        speech = request
+        guard request.prompt == nil else { render(); return }
+        switch request.action {
+        case .retry:
+            recordDurationMs = recording.sampleCount * 1000 / RecordingSession.sampleRate
+            upload(id: UUID())
+        case .record:
+            beginRecording(source: request.source)
+        }
+    }
+
+    private func beginRecording(source: SyncSource) {
         let id = UUID()
-        guard recording.begin(id: id, documentIdentifier: textDocumentProxy.documentIdentifier,
-                              replacesSelection: replacesSelection) else {
+        guard recording.begin(id: id, source: source, documentIdentifier: textDocumentProxy.documentIdentifier) else {
             notice = recording.lastError
             render()
             return
@@ -278,8 +298,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func invalidate(reason: RecordingEndReason) {
-        consent = false
-        consentProvider = nil
+        speech = nil
         enhancementNotice = nil
         enhancementNoticeUntil = nil
         if reason == .cancelled { recording.cancel() } else { recording.preserve() }
@@ -318,10 +337,11 @@ final class KeyboardViewController: UIInputViewController {
 
     private func upload(id: UUID, reason: RecordingEndReason? = nil, analysis: Result<[Range<Int>]?, Error>? = nil) {
         if analysis != nil { guard recording.id == id, recording.state == .transcribing else { return } }
+        guard let speech else { return }
         do {
             transcribeBegan = Date()
             uploadTask = try recording.upload(id: id, hasFullAccess: hasFullAccess,
-                read: keychain.read, network: network, snapshot: try? recordingSnapshot.get(),
+                read: speech.read, network: network, snapshot: speech.snapshot,
                 onStage: recordMemory, analysis: analysis) { [weak self] data, response, error in
                 Task { @MainActor [weak self] in
                     guard let self, self.recording.id == id else { return }
@@ -363,17 +383,27 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func enhance(text: String, id: UUID) {
-        let snapshot = recordingSnapshot
+        guard let speech else { return }
         let transcribeMs = Int(Date().timeIntervalSince(transcribeBegan) * 1000)
         let enhanceBegan = Date()
         enhancementTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await TextEnhancement.process(raw: text, snapshot: snapshot,
+            var readFailure: Error?
+            let result = await TextEnhancement.process(raw: text, snapshot: speech.snapshotResult,
                 forceTraditional: UserDefaults(suiteName: RecordPreferences.group).map { RecordPreferences(defaults: $0).forcesTraditionalChinese } ?? false,
-                read: self.keychain.read,
+                read: { account in
+                    do { return try speech.read(account) }
+                    catch { readFailure = error; throw error }
+                },
                 isCurrent: { self.recording.id == id }, hasFullAccess: { self.hasFullAccess })
             guard self.recording.id == id else { return }
             self.enhancementTask = nil
+            if let readFailure, speech.shouldPreserveRecording(after: readFailure) {
+                self.recording.preserve()
+                self.notice = readFailure.localizedDescription
+                self.render()
+                return
+            }
             self.recording.observe(.document(self.textDocumentProxy.documentIdentifier))
             guard self.recording.receive(id: id, text: result.text,
                 documentIdentifier: self.textDocumentProxy.documentIdentifier,
@@ -416,9 +446,29 @@ final class KeyboardViewController: UIInputViewController {
 
     private func insertResult() {
         recording.insertResult { text in
-            self.textDocumentProxy.insertText(text)
+            let proxy = self.textDocumentProxy
+            let document = proxy.documentIdentifier
+            let previous = proxy.documentContextBeforeInput
+            proxy.insertText(text)
+            self.voiceComma = VoiceComma(document: document, text: text, previous: previous,
+                                         after: proxy.documentContextBeforeInput)
             UserDefaults(suiteName: RecordPreferences.group)?.set(UUID().uuidString, forKey: "lastVoiceInsertionID")
         }
+    }
+
+    private func validateClearUndo() {
+        guard let clearUndo else { return }
+        let proxy = textDocumentProxy
+        if !clearUndo.matches(document: proxy.documentIdentifier, before: proxy.documentContextBeforeInput,
+                              after: proxy.documentContextAfterInput, selected: proxy.selectedText) {
+            self.clearUndo = nil
+        }
+    }
+
+    private func revalidateVoiceComma() {
+        let proxy = textDocumentProxy
+        voiceComma = voiceComma?.revalidated(document: proxy.documentIdentifier,
+            before: proxy.documentContextBeforeInput, selected: proxy.selectedText)
     }
 
     override func textWillChange(_ textInput: UITextInput?) {
@@ -429,6 +479,8 @@ final class KeyboardViewController: UIInputViewController {
     }
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        revalidateVoiceComma()
+        validateClearUndo()
         recording.observe(.text)
         recording.observe(.document(textDocumentProxy.documentIdentifier))
         surface.updateReturnTitle(KeyboardPresentation.returnTitle(rawValue: textDocumentProxy.returnKeyType?.rawValue))
@@ -444,6 +496,8 @@ final class KeyboardViewController: UIInputViewController {
     }
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
+        revalidateVoiceComma()
+        validateClearUndo()
         recording.observe(.selection)
         recording.observe(.document(textDocumentProxy.documentIdentifier))
         surface.updateReturnTitle(KeyboardPresentation.returnTitle(rawValue: textDocumentProxy.returnKeyType?.rawValue))

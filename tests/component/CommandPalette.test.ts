@@ -42,7 +42,6 @@ vi.mock("@tauri-apps/plugin-store", () => ({ load: async () => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => state.invoke(...args) }));
 vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(), emitTo: vi.fn(), listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ show: vi.fn(), setFocus: vi.fn() }) }));
-vi.mock("@tauri-apps/plugin-autostart", () => ({ isEnabled: async () => false }));
 vi.mock("@tauri-apps/plugin-shell", () => ({ open: vi.fn() }));
 vi.mock("../../src/lib/sentry", () => ({ captureError: vi.fn() }));
 vi.mock("../../src/composables/useCrossWindowSettingsSync", () => ({ useCrossWindowSettingsSync: vi.fn() }));
@@ -90,6 +89,7 @@ async function render(component: typeof CommandPalette | typeof MainApp = Comman
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: "/records", component: { template: "<input id='original-focus' />" } },
     { path: "/dictionary", component: { template: "<p>詞庫</p>" } },
+    { path: "/sync", component: { template: "<p>同步到手機</p>" } },
     { path: "/settings", redirect: "/settings/general" },
     { path: "/settings/:tab", component: SettingsView, props: true },
   ] });

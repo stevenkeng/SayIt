@@ -1,4 +1,64 @@
 {
+  "sync": {
+    "mac": {
+      "subtitle": "iPhone 自动同步",
+      "title": "iPhone 已通过 iCloud 自动同步，无需扫码",
+      "detail": "密钥通过 iCloud 钥匙串同步，词库通过 iCloud 同步。",
+      "heading": "Android 手机扫码同步（Android App 测试中）"
+    },
+    "windows": {
+      "subtitle": "用手机扫码",
+      "title": "Android 和 iPhone 都用扫码",
+      "detail": "在手机的 SayIt App 中点“从电脑同步”，扫描下方显示的同步码。Android App 目前在封闭测试中。",
+      "heading": "用手机扫码同步"
+    },
+    "update": "请先将手机上的 SayIt 更新到最新版",
+    "keys": "密钥",
+    "keysUnit": "个",
+    "settings": "设置",
+    "settingsUnit": "项",
+    "vocab": "词库",
+    "vocabUnit": "条",
+    "notice": "同步码包含密钥，请遮挡屏幕，不要截图或分享",
+    "display": "显示同步码",
+    "privacy": "数据加密后直接传到手机，不经过云端。",
+    "voice": "使用语音输入时",
+    "transcription": "转写服务会收到录音和词库中的正确写法，不会收到识别错误的写法。",
+    "enhancement": "整理服务会收到转写原文、相关词、本次用到的错字及正确写法，还有自定义提示词。",
+    "loading": "正在准备同步码…",
+    "waiting": "等待手机连接",
+    "rotating": "正在轮播同步码",
+    "single": "单张同步码",
+    "loop": "循环播放",
+    "multi": "多张码",
+    "multiWifi": "多张码＋Wi-Fi",
+    "fallback": "手机连不上？改用多张码",
+    "confirm": "请在手机上确认是否已收齐。",
+    "back": "返回同步页",
+    "guide": "在手机的 SayIt App 中点“从电脑同步”，或在设置中点“从电脑更新”。点“开始扫码”，允许使用相机。",
+    "aim": "请保持对准屏幕，直到手机显示已收齐。漏扫的码会再次出现。",
+    "sent": "已发送",
+    "wifiOnly": "词库较大，请让手机和电脑连接同一个 Wi-Fi。",
+    "changeNetwork": "手机连不上？换一个网络",
+    "remaining": "剩余 {time}",
+    "close": "关闭同步码",
+    "expired": "同步码已关闭，请重新显示",
+    "warning": "同步码包含你的密钥、设置和词库，请勿截图或分享。在公共场所请遮挡屏幕。如果有人拍下同步码，请到各服务后台更换密钥。倒计时结束后，已拍下的同步码仍然有效。",
+    "skipped": "{providers} 密钥无法读取或格式错误，本次将跳过，可在手机设置中手动粘贴。",
+    "errors": {
+      "NO_GROQ": "请先保存 Groq 密钥。",
+      "GROQ_UNREADABLE": "无法读取 Groq 密钥，请重新打开 SayIt 再试。",
+      "GROQ_INVALID": "Groq 密钥格式不正确，请重新粘贴并保存。",
+      "SETTINGS_UNREADABLE": "无法读取设置，无法同步。",
+      "VOCAB_UNREADABLE": "无法读取词库或识别记录，无法同步。",
+      "TOO_MANY_TERMS": "词库超过 20,000 条，无法同步。",
+      "PROMPT_TOO_LONG": "自定义提示词超过 20,000 个字符，请缩短后重试。",
+      "TOO_LARGE_PLAINTEXT": "压缩前的同步数据超过 8 MiB。",
+      "TOO_LARGE_CIPHERTEXT": "加密后的同步数据超过 1 MiB。",
+      "TOO_MANY_SLICES_NO_LAN": "加密后的同步数据有 {bytes} 字节，需要通过 Wi-Fi 发送。电脑无法开启局域网连接，请检查网络后重试。",
+      "SESSION_FAILED": "无法生成同步码，请重试。"
+    }
+  },
   "common": {
     "save": "保存",
     "delete": "删除",
@@ -30,6 +90,7 @@
       "pressKey": "请按下按键...",
       "record": "更换按键",
       "systemKeyHint": "Fn、媒体键等系统键请使用简易模式",
+      "systemKeyHintWindows": "SayIt 在 Windows 上无法单独使用 Fn。请选择右 Ctrl 或其他按键。若要使用 F 功能键，部分键盘需先切换 Fn Lock 才会发送 F 键。",
       "triggerMode": "触发模式",
       "modeHold": "按住",
       "modeToggle": "切换",
@@ -181,6 +242,11 @@
       "hideDockIconDisabled": "已显示 Dock 图标",
       "autoStart": "开机自动启动",
       "autoStartDescription": "登录系统后自动启动 SayIt",
+      "autoStartHint": {
+        "requiresApproval": "请在系统设置 › 通用 › 登录项中批准 SayIt",
+        "notFound": "找不到 SayIt 的登录项",
+        "notRegistered": "未能注册 SayIt 的登录项"
+      },
       "autoStartEnabled": "已启用开机自启动",
       "autoStartDisabled": "已关闭开机自启动",
       "transcriptionLanguage": "转录语言",
@@ -536,7 +602,7 @@
       "conflictWarning": "此按键（{displayName}）可能与系统快捷键冲突，建议选择其他按键",
       "capslockWarning": "CapsLock 在 macOS 的 Hold 模式下可能不稳定，建议使用 Toggle 模式或选择其他按键",
       "presetHint": "此按键已在简易模式中可用，建议切换至简易模式",
-      "recordingTimeout": "未检测到按键。部分系统键（Fn、媒体键）无法录制，请使用简易模式。",
+      "recordingTimeout": "未检测到按键。部分系统键无法录制，请尝试其他按键，或在简易模式选择支持的按键。",
       "unsupportedKey": "不支持此按键",
       "keycodeCollision": "此按键在 macOS 上与 {target} 共用相同代码，两者会同时触发",
       "escReserved": "ESC 键已保留为全局中断键，无法作为触发键使用"
@@ -553,6 +619,7 @@
     "nav": {
       "records": "记录",
       "words": "词库",
+      "sync": "同步到手机",
       "preferences": "偏好设置",
       "lecture": "音频转录"
     },
@@ -579,8 +646,8 @@
     },
     "upgradeNotice": {
       "title": "SayIt 更新摘要",
-      "item1": "参考屏幕上的文字（Mac，实验功能）：人名和术语常被听错，现在可以让 AI 整理参考你正在看的窗口来校正。默认关闭，到“设置 → 转录与整理”打开",
-      "item2": "AI 整理没成功会说明原因：以前只会默默粘贴原文，现在提示会写出是超时还是请求过多，Groq 也改成最多等 15 秒",
+      "item1": "电脑设置带到手机：手机扫一下电脑上的同步码，密钥、整理方式和词库一次带过去，不经云端（Android App 与 iPhone 扫码即将推出）",
+      "item2": "Windows 闪退修复：使用部分输入法时 SayIt 会闪退的问题已修复",
       "dismiss": "了解"
     },
     "status": {

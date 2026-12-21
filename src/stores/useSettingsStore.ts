@@ -132,6 +132,7 @@ export const useSettingsStore = defineStore("settings", () => {
   const migrationNoticePending = ref(false);
   const onboardingState = ref("pending");
   const isAutoStartEnabled = ref(false);
+  const autoStartHint = ref("");
   const isEnhancementThresholdEnabled = ref(
     DEFAULT_ENHANCEMENT_THRESHOLD_ENABLED,
   );
@@ -1265,11 +1266,22 @@ export const useSettingsStore = defineStore("settings", () => {
     }
   }
 
-  async function loadAutoStartStatus() {
+  function handleAutoStartStatus(err: unknown) {
+    const status = err as { code: string; legacyEnabled: boolean };
+    if (typeof status.legacyEnabled !== "boolean") return false;
+    isAutoStartEnabled.value = status.legacyEnabled;
+    autoStartHint.value = status.code;
+    return true;
+  }
+
+  async function loadAutoStartStatus(initialize = false) {
     try {
-      const { isEnabled } = await import("@tauri-apps/plugin-autostart");
-      isAutoStartEnabled.value = await isEnabled();
+      isAutoStartEnabled.value = initialize
+        ? await invoke<boolean>("get_auto_start_enabled", { initialize })
+        : await invoke<boolean>("get_auto_start_enabled");
+      autoStartHint.value = "";
     } catch (err) {
+      if (handleAutoStartStatus(err)) return;
       console.error(
         "[useSettingsStore] loadAutoStartStatus failed:",
         extractErrorMessage(err),
@@ -1279,16 +1291,12 @@ export const useSettingsStore = defineStore("settings", () => {
 
   async function toggleAutoStart() {
     try {
-      if (isAutoStartEnabled.value) {
-        const { disable } = await import("@tauri-apps/plugin-autostart");
-        await disable();
-        isAutoStartEnabled.value = false;
-      } else {
-        const { enable } = await import("@tauri-apps/plugin-autostart");
-        await enable();
-        isAutoStartEnabled.value = true;
-      }
+      const nextEnabled = !isAutoStartEnabled.value;
+      await invoke("set_auto_start_enabled", { enabled: nextEnabled });
+      isAutoStartEnabled.value = nextEnabled;
+      autoStartHint.value = "";
     } catch (err) {
+      if (handleAutoStartStatus(err)) return;
       console.error(
         "[useSettingsStore] toggleAutoStart failed:",
         extractErrorMessage(err),
@@ -1821,9 +1829,11 @@ export const useSettingsStore = defineStore("settings", () => {
       const store = await load(STORE_NAME);
       const hasInitAutoStart = await store.get<boolean>("hasInitAutoStart");
 
-      if (!hasInitAutoStart) {
-        const { enable } = await import("@tauri-apps/plugin-autostart");
-        await enable();
+      if (!hasInitAutoStart && IS_MACOS) {
+        // Rust 依實際使用的啟動機制決定何時保存首次初始化紀錄。
+        await loadAutoStartStatus(true);
+      } else if (!hasInitAutoStart) {
+        await invoke("set_auto_start_enabled", { enabled: true });
         await store.set("hasInitAutoStart", true);
         await store.save();
         isAutoStartEnabled.value = true;
@@ -1861,6 +1871,7 @@ export const useSettingsStore = defineStore("settings", () => {
     completeOnboarding,
     reopenOnboarding,
     isAutoStartEnabled,
+    autoStartHint,
     isEnhancementThresholdEnabled,
     enhancementThresholdCharCount,
     selectedLlmProviderId,

@@ -117,16 +117,13 @@ export function stripReasoningTags(text: string): string {
 
 export type ApiKeySource = string | (() => Promise<string>);
 
-export async function enhanceText(
+export function buildEnhanceRequest(
   rawText: string,
-  apiKey: ApiKeySource,
+  apiKey: string,
   options?: EnhanceOptions,
-): Promise<EnhanceResult> {
-  apiKey = typeof apiKey === "function" ? await apiKey() : apiKey;
-  if (!apiKey || apiKey.trim() === "") {
-    throw new Error("API Key not configured");
-  }
-
+  // Fork：思考強度；沒給＝設定頁的值。OpenRouter 強制思考時 enhanceText 改用 "minimal" 重送
+  thinking: RequestThinkingLevel = options?.thinking ?? "off",
+) {
   const modelId = options?.modelId ?? DEFAULT_LLM_MODEL_ID;
   const providerId = getProviderIdForModel(modelId);
 
@@ -140,10 +137,26 @@ export async function enhanceText(
     }),
     temperature: 0.1,
     maxTokens: options?.maxTokens ?? getDefaultMaxTokens(providerId),
+    thinking,
   };
 
+  return { providerId, modelId, ...buildFetchParams(providerId, request, apiKey) };
+}
+
+export async function enhanceText(
+  rawText: string,
+  apiKey: ApiKeySource,
+  options?: EnhanceOptions,
+): Promise<EnhanceResult> {
+  apiKey = typeof apiKey === "function" ? await apiKey() : apiKey;
+  if (!apiKey || apiKey.trim() === "") {
+    throw new Error("API Key not configured");
+  }
+  const resolvedApiKey = apiKey;
+  const providerId = getProviderIdForModel(options?.modelId ?? DEFAULT_LLM_MODEL_ID);
+
   const send = (thinking: RequestThinkingLevel) => {
-    const { url, init } = buildFetchParams(providerId, { ...request, thinking }, apiKey);
+    const { modelId, url, init } = buildEnhanceRequest(rawText, resolvedApiKey, options, thinking);
     return withTimeout(
       fetch(url, {
         ...init,

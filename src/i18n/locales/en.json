@@ -1,4 +1,64 @@
 {
+  "sync": {
+    "mac": {
+      "subtitle": "iPhone auto-sync",
+      "title": "Your iPhone syncs automatically via iCloud. No scanning needed.",
+      "detail": "Keys sync via iCloud Keychain and your dictionary syncs via iCloud.",
+      "heading": "Scan with your Android phone to sync (Android app in testing)"
+    },
+    "windows": {
+      "subtitle": "Scan with your phone",
+      "title": "Scan to sync on Android or iPhone",
+      "detail": "In SayIt on your phone, tap “Sync from computer” and scan the code shown below. The Android app is currently in closed testing.",
+      "heading": "Scan with your phone to sync"
+    },
+    "update": "Update SayIt on your phone to the latest version first.",
+    "keys": "Keys",
+    "keysUnit": "",
+    "settings": "Settings",
+    "settingsUnit": "",
+    "vocab": "Words",
+    "vocabUnit": "",
+    "notice": "The code contains your keys. Shield your screen and don’t screenshot or share it.",
+    "display": "Show sync code",
+    "privacy": "Encrypted data goes directly to your phone, bypassing the cloud.",
+    "voice": "When you use voice input",
+    "transcription": "The transcription service receives the recording and correct spellings from your dictionary. It doesn’t receive misheard spellings.",
+    "enhancement": "The editing service receives the transcript, related words, matched errors and their corrections, and your custom prompt.",
+    "loading": "Preparing sync code…",
+    "waiting": "Waiting for your phone to connect",
+    "rotating": "Cycling through sync codes",
+    "single": "Single sync code",
+    "loop": "Repeating",
+    "multi": "Multiple codes",
+    "multiWifi": "Multiple codes + Wi-Fi",
+    "fallback": "Can’t connect? Use multiple codes",
+    "confirm": "Check your phone to make sure it received everything.",
+    "back": "Back to sync",
+    "guide": "In SayIt on your phone, tap “Sync from computer” or go to Settings and tap “Update from computer”. Tap “Start scanning” and allow camera access.",
+    "aim": "Keep your camera pointed at the screen until your phone confirms it has all the codes. Missed codes will appear again.",
+    "sent": "Sent",
+    "wifiOnly": "Your dictionary is large. Connect your phone and computer to the same Wi-Fi network.",
+    "changeNetwork": "Can’t connect? Try another network",
+    "remaining": "{time} left",
+    "close": "Close sync code",
+    "expired": "Sync code closed. Show it again to continue.",
+    "warning": "The code contains your keys, settings and dictionary. Don’t screenshot or share it. Shield your screen in public. If anyone photographs the code, replace your keys in each service’s console. Photos remain usable after the countdown ends.",
+    "skipped": "Skipped {providers} because the keys were unreadable or invalid. Paste them manually in your phone settings.",
+    "errors": {
+      "NO_GROQ": "Save a Groq key first.",
+      "GROQ_UNREADABLE": "Could not read the Groq key. Restart SayIt and try again.",
+      "GROQ_INVALID": "Invalid Groq key format. Paste the key again and save it.",
+      "SETTINGS_UNREADABLE": "Could not read settings. Sync stopped.",
+      "VOCAB_UNREADABLE": "Could not read the dictionary or transcription history. Sync stopped.",
+      "TOO_MANY_TERMS": "The dictionary exceeds the limit of 20,000 entries.",
+      "PROMPT_TOO_LONG": "Shorten the custom prompt to 20,000 characters or fewer.",
+      "TOO_LARGE_PLAINTEXT": "Sync data exceeds 8 MiB before compression.",
+      "TOO_LARGE_CIPHERTEXT": "Encrypted sync data exceeds 1 MiB.",
+      "TOO_MANY_SLICES_NO_LAN": "The encrypted data ({bytes} bytes) requires Wi-Fi. Your computer couldn’t open a local connection. Check your network and try again.",
+      "SESSION_FAILED": "Could not create the sync code. Try again."
+    }
+  },
   "common": {
     "save": "Save",
     "delete": "Delete",
@@ -30,6 +90,7 @@
       "pressKey": "Press a key...",
       "record": "Change key",
       "systemKeyHint": "For Fn, media keys, etc., use Preset mode",
+      "systemKeyHintWindows": "SayIt cannot use Fn alone on Windows. Choose right Ctrl or another key. To use an F key, some keyboards require toggling Fn Lock so they send F keys.",
       "triggerMode": "Trigger Mode",
       "modeHold": "Hold",
       "modeToggle": "Toggle",
@@ -181,6 +242,11 @@
       "hideDockIconDisabled": "Dock icon shown",
       "autoStart": "Launch at Login",
       "autoStartDescription": "Automatically start SayIt when you log in",
+      "autoStartHint": {
+        "requiresApproval": "Approve SayIt in System Settings › General › Login Items.",
+        "notFound": "The SayIt login item could not be found.",
+        "notRegistered": "SayIt could not register as a login item."
+      },
       "autoStartEnabled": "Launch at login enabled",
       "autoStartDisabled": "Launch at login disabled",
       "transcriptionLanguage": "Transcription Language",
@@ -536,7 +602,7 @@
       "conflictWarning": "This key ({displayName}) may conflict with system shortcuts. Consider choosing a different key",
       "capslockWarning": "CapsLock may be unstable in Hold mode on macOS. Consider using Toggle mode or choosing a different key",
       "presetHint": "This key is available in Preset mode. Consider switching to Preset mode",
-      "recordingTimeout": "No key detected. Some system keys (Fn, media keys) cannot be recorded. Please use Preset mode.",
+      "recordingTimeout": "No key detected. Some system keys cannot be recorded. Try another key, or choose a supported key in Preset mode.",
       "unsupportedKey": "This key is not supported",
       "keycodeCollision": "This key shares the same keycode as {target} on macOS. Both will trigger simultaneously",
       "escReserved": "ESC is reserved as the global abort key and cannot be used as a trigger key"
@@ -553,6 +619,7 @@
     "nav": {
       "records": "Records",
       "words": "Words",
+      "sync": "Sync to phone",
       "preferences": "Preferences",
       "lecture": "Audio files"
     },
@@ -579,8 +646,8 @@
     },
     "upgradeNotice": {
       "title": "What's New in SayIt",
-      "item1": "Use on-screen text (Mac, experimental) — names and jargon are often misheard, so AI cleanup can now use the window you are looking at to correct them. Off by default; turn it on in Settings → Transcription & AI",
-      "item2": "AI cleanup now says why it was skipped — it used to paste the raw text silently. The notice now tells you whether it timed out or hit a rate limit, and Groq gets up to 15 seconds",
+      "item1": "Bring your computer settings to your phone — scan the sync code on your computer and your keys, cleanup settings and dictionary come over in one go, without the cloud (Android app and iPhone scanning coming soon)",
+      "item2": "Windows crash fix — SayIt no longer crashes when certain input methods are in use",
       "dismiss": "Got it"
     },
     "status": {

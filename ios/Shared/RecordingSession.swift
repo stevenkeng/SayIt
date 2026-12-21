@@ -59,7 +59,6 @@ struct RecordingSession {
     private(set) var audioURL: URL?
     private(set) var sampleCount = 0
     private(set) var lastError: String?
-    private(set) var replacesSelection = false
     private var directory: URL?
     private let writeChunk: (Data, URL) throws -> Void
     private let setResourceValues: (inout URL, URLResourceValues) throws -> Void
@@ -118,7 +117,7 @@ struct RecordingSession {
     }
 
     @discardableResult
-    mutating func begin(id: UUID, documentIdentifier: UUID? = nil, replacesSelection: Bool = false) -> Bool {
+    mutating func begin(id: UUID, source: SyncSource? = nil, documentIdentifier: UUID? = nil) -> Bool {
         guard canBegin else { return false }
         removeAudio()
         lastError = nil
@@ -126,17 +125,16 @@ struct RecordingSession {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try excludeFromBackup(directory)
-            let file = directory.appendingPathComponent("\(id.uuidString).pcm")
+            let file = directory.appendingPathComponent(source?.pcmName(id) ?? "\(id.uuidString).pcm")
             try Data().write(to: file, options: .completeFileProtectionUnlessOpen)
             audioURL = file
         } catch { lastError = "無法建立錄音檔：\(error.localizedDescription)"; return false }
         self.id = id
         self.documentIdentifier = documentIdentifier
-        self.replacesSelection = replacesSelection
         sampleCount = 0
         hasStarted = false
         isRecoveryBlocked = false
-        isInsertionContextUnchanged = !replacesSelection
+        isInsertionContextUnchanged = true
         state = .recording
         ledger.begin(id: id)
         return true
@@ -208,6 +206,8 @@ struct RecordingSession {
             onStage("組包前")
             let upload = try GroqTranscription.makeUpload(pcmURL: file, key: key, snapshot: snapshot, sampleRanges: ranges)
             onStage("組包後")
+            // 組包期間主 App 仍能切來源或撤回同意，送出前再讀一次。
+            guard try read(.consent) == "agreed" else { throw GroqTranscription.Failure(message: "傳送同意已撤回，未送出") }
             let task = network.uploadTask(with: upload.request, fromFile: upload.file, completionHandler: completion)
             onStage("上傳開始")
             task.resume()
@@ -240,7 +240,6 @@ struct RecordingSession {
     mutating func retry(id: UUID) -> URL? {
         guard pendingDuration != nil, let audioURL else { return nil }
         self.id = id
-        replacesSelection = false
         isInsertionContextUnchanged = false
         state = .transcribing
         ledger.begin(id: id)
@@ -263,7 +262,6 @@ struct RecordingSession {
     mutating func preserve() {
         id = nil
         hasStarted = false
-        replacesSelection = false
         ledger.cancel()
         if state != .inserted { state = .idle }
         if let audioURL {

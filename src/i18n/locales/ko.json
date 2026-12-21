@@ -1,4 +1,64 @@
 {
+  "sync": {
+    "mac": {
+      "subtitle": "iPhone 자동 동기화",
+      "title": "iPhone은 iCloud로 자동 동기화되므로 스캔할 필요가 없어요",
+      "detail": "키는 iCloud 키체인을 통해, 단어장은 iCloud를 통해 동기화돼요.",
+      "heading": "Android 휴대폰으로 스캔하여 동기화 (Android 앱 테스트 중)"
+    },
+    "windows": {
+      "subtitle": "휴대폰으로 스캔",
+      "title": "Android와 iPhone 모두 스캔으로 동기화해요",
+      "detail": "휴대폰의 SayIt 앱에서 “컴퓨터에서 동기화”를 누르고 아래에 표시되는 동기화 코드를 스캔하세요. Android 앱은 현재 비공개 테스트 중입니다.",
+      "heading": "휴대폰으로 스캔하여 동기화"
+    },
+    "update": "휴대폰의 SayIt을 최신 버전으로 업데이트하세요.",
+    "keys": "키",
+    "keysUnit": "개",
+    "settings": "설정",
+    "settingsUnit": "개",
+    "vocab": "단어장",
+    "vocabUnit": "개",
+    "notice": "코드에 키가 포함됩니다. 화면을 가리고 캡처하거나 공유하지 마세요.",
+    "display": "동기화 코드 표시",
+    "privacy": "암호화한 데이터를 클라우드를 거치지 않고 휴대폰으로 직접 보냅니다.",
+    "voice": "음성 입력을 사용할 때",
+    "transcription": "음성 인식 서비스에 녹음과 단어장의 올바른 표기를 보냅니다. 잘못 인식한 표기는 보내지 않습니다.",
+    "enhancement": "문장 정리 서비스에 원문, 관련 단어, 이번에 일치한 오타와 올바른 표기, 사용자 지정 프롬프트를 보냅니다.",
+    "loading": "동기화 코드 준비 중…",
+    "waiting": "휴대폰 연결 대기 중",
+    "rotating": "동기화 코드를 순서대로 표시하는 중",
+    "single": "동기화 코드 1개",
+    "loop": "반복 표시",
+    "multi": "여러 코드",
+    "multiWifi": "여러 코드 + Wi-Fi",
+    "fallback": "연결이 안 되나요? 여러 코드로 전환",
+    "confirm": "모두 받았는지 휴대폰에서 확인하세요.",
+    "back": "동기화 화면으로 돌아가기",
+    "guide": "휴대폰의 SayIt 앱에서 “컴퓨터에서 동기화”를 누르거나 설정에서 “컴퓨터에서 업데이트”를 누르세요. “스캔 시작”을 누르고 카메라 사용을 허용하세요.",
+    "aim": "휴대폰에 수신 완료가 표시될 때까지 카메라를 화면에 계속 맞춰 주세요. 놓친 코드는 다시 표시돼요.",
+    "sent": "전송 완료",
+    "wifiOnly": "단어장이 큽니다. 휴대폰과 컴퓨터를 같은 Wi-Fi에 연결하세요.",
+    "changeNetwork": "연결이 안 되나요? 다른 네트워크를 선택하세요",
+    "remaining": "남은 시간 {time}",
+    "close": "동기화 코드 닫기",
+    "expired": "동기화 코드가 닫혔습니다. 다시 표시하세요.",
+    "warning": "코드에 키, 설정, 단어장이 포함됩니다. 캡처하거나 공유하지 말고 공공장소에서는 화면을 가리세요. 누군가 코드를 촬영했다면 각 서비스 관리 페이지에서 키를 교체하세요. 시간이 지나도 촬영된 코드는 유효합니다.",
+    "skipped": "{providers} 키를 읽을 수 없거나 형식이 잘못되어 제외했습니다. 휴대폰 설정에서 직접 붙여넣을 수 있습니다.",
+    "errors": {
+      "NO_GROQ": "먼저 Groq 키를 저장하세요.",
+      "GROQ_UNREADABLE": "Groq 키를 읽을 수 없습니다. SayIt을 다시 시작하고 재시도하세요.",
+      "GROQ_INVALID": "Groq 키 형식이 올바르지 않습니다. 다시 붙여넣고 저장하세요.",
+      "SETTINGS_UNREADABLE": "설정을 읽을 수 없어 동기화할 수 없습니다.",
+      "VOCAB_UNREADABLE": "사전 또는 음성 인식 기록을 읽을 수 없어 동기화할 수 없습니다.",
+      "TOO_MANY_TERMS": "사전 항목이 20,000개를 초과합니다.",
+      "PROMPT_TOO_LONG": "사용자 지정 프롬프트를 20,000자 이하로 줄이세요.",
+      "TOO_LARGE_PLAINTEXT": "압축 전 동기화 데이터가 8 MiB를 초과합니다.",
+      "TOO_LARGE_CIPHERTEXT": "암호화된 동기화 데이터가 1 MiB를 초과합니다.",
+      "TOO_MANY_SLICES_NO_LAN": "암호화된 동기화 데이터({bytes}바이트)를 전송하려면 Wi-Fi가 필요합니다. 컴퓨터에서 로컬 네트워크 연결을 열 수 없습니다. 네트워크를 확인하고 다시 시도하세요.",
+      "SESSION_FAILED": "동기화 코드를 만들 수 없습니다. 다시 시도하세요."
+    }
+  },
   "common": {
     "save": "저장",
     "delete": "삭제",
@@ -30,6 +90,7 @@
       "pressKey": "키를 눌러주세요...",
       "record": "키 변경",
       "systemKeyHint": "Fn, 미디어 키 등 시스템 키는 간편 모드를 사용하세요",
+      "systemKeyHintWindows": "Windows용 SayIt에서는 Fn 키를 단독으로 사용할 수 없습니다. 오른쪽 Ctrl이나 다른 키를 선택하세요. F 키를 사용하려면 일부 키보드에서 Fn Lock을 전환해야 합니다.",
       "triggerMode": "트리거 모드",
       "modeHold": "길게 누르기",
       "modeToggle": "토글",
@@ -181,6 +242,11 @@
       "hideDockIconDisabled": "Dock 아이콘을 표시합니다",
       "autoStart": "부팅 시 자동 시작",
       "autoStartDescription": "시스템 로그인 후 SayIt을 자동으로 시작합니다",
+      "autoStartHint": {
+        "requiresApproval": "시스템 설정 › 일반 › 로그인 항목에서 SayIt을 승인해 주세요",
+        "notFound": "SayIt 로그인 항목을 찾을 수 없습니다",
+        "notRegistered": "SayIt을 로그인 항목으로 등록하지 못했습니다"
+      },
       "autoStartEnabled": "부팅 시 자동 시작이 활성화되었습니다",
       "autoStartDisabled": "부팅 시 자동 시작이 비활성화되었습니다",
       "transcriptionLanguage": "전사 언어",
@@ -536,7 +602,7 @@
       "conflictWarning": "이 키({displayName})는 시스템 단축키와 충돌할 수 있습니다. 다른 키를 선택하는 것을 권장합니다",
       "capslockWarning": "CapsLock은 macOS의 Hold 모드에서 불안정할 수 있습니다. Toggle 모드를 사용하거나 다른 키를 선택하세요",
       "presetHint": "이 키는 간편 모드에서 이미 사용 가능합니다. 간편 모드로 전환하는 것을 권장합니다",
-      "recordingTimeout": "키가 감지되지 않았습니다. 일부 시스템 키(Fn, 미디어 키)는 녹화할 수 없으므로 간편 모드를 사용하세요.",
+      "recordingTimeout": "키가 감지되지 않았습니다. 일부 시스템 키는 기록할 수 없습니다. 다른 키를 사용하거나 간편 모드에서 지원되는 키를 선택하세요.",
       "unsupportedKey": "지원되지 않는 키입니다",
       "keycodeCollision": "이 키는 macOS에서 {target}과(와) 동일한 코드를 공유하므로 둘 다 동시에 트리거됩니다",
       "escReserved": "ESC 키는 전역 중단 키로 예약되어 있어 트리거 키로 사용할 수 없습니다"
@@ -553,6 +619,7 @@
     "nav": {
       "records": "기록",
       "words": "단어장",
+      "sync": "휴대폰으로 동기화",
       "preferences": "환경설정",
       "lecture": "오디오 파일"
     },
@@ -579,8 +646,8 @@
     },
     "upgradeNotice": {
       "title": "SayIt 업데이트 요약",
-      "item1": "화면의 글자 참고(Mac, 실험 기능): 사람 이름과 전문 용어는 잘못 알아듣는 경우가 많습니다. 이제 AI 정리가 지금 보고 있는 창을 참고해 바로잡을 수 있습니다. 기본값은 꺼짐이며 \"설정 → 받아쓰기와 정리\"에서 켤 수 있습니다",
-      "item2": "AI 정리가 실패하면 이유를 알려 줍니다: 이전에는 원문을 그대로 붙여 넣기만 했습니다. 이제 시간 초과인지 요청 과다인지 표시하며, Groq는 최대 15초까지 기다립니다",
+      "item1": "컴퓨터 설정을 휴대폰으로: 컴퓨터에 표시된 동기화 코드를 휴대폰으로 스캔하면 API 키, 정리 설정, 사전이 한 번에 옮겨집니다. 클라우드를 거치지 않습니다(Android 앱과 iPhone 스캔 기능은 곧 출시됩니다)",
+      "item2": "Windows 비정상 종료 수정: 일부 입력기를 사용할 때 SayIt가 종료되던 문제를 수정했습니다",
       "dismiss": "확인"
     },
     "status": {

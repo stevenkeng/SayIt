@@ -20,12 +20,18 @@ paths:
 | `set_api_key` | `api_key.rs` | useSettingsStore | `provider, value: String` | `Result<(), String>`；macOS Update／Add、讀回相同才清 JSON；僅 macOS 註冊；Windows 前端分流沿用 JSON |
 | `delete_api_key` | `api_key.rs` | useSettingsStore | `provider` | `Result<(), String>`；macOS 先移除 JSON 匯入來源、再刪鑰匙圈；僅 macOS 註冊；Windows 前端分流沿用 JSON |
 | `build_ios_snapshot` | `ios_snapshot.rs` | 主視窗 useIosSnapshotStore | `input`（詞候選與整理設定）、`terms`（含新增時間）、`updatedAt`、兩項上次成功 identity | `{ snapshot, dictionary }` 各為 `{identity, error}`；Rust 格式化 Whisper 後去除 updatedAt 去重、64/48 KB、各自寫同步鑰匙圈；非 macOS 同簽名不寫入 |
+| `encode_qr_matrix` | `qr_code.rs` | SyncView | `text: String`（1–2048 bytes；`SAYIT2H:` 頭碼或 `SAYIT2D:` 切片） | `Result<QrMatrix, String>`；`{ size, dark: boolean[] }` 逐列黑白格，前端畫成 SVG；不記日誌、不落檔；全平台註冊 |
+| `estimate_sync_session` | `sync_bundle.rs` | useSyncStore 待命 | `json: String` | `Result<usize, SyncError>`，壓縮加標籤後的預估片數，可超過 60；不開入口 |
+| `create_sync_session` | `sync_bundle.rs` | useSyncStore 顯示／換網 | `json: String, preferred?: IPv4` | `Result<SyncSession, SyncError>`，成功回 `{sid, candidates, host, expiresAt, header, slices, len, n, compressedBytes}`。host 為實際綁定位址或 null；expiresAt 為 Unix 毫秒；n=0 只有頭碼。失敗回 `{code, len?}`（無 LAN 超過 60 片附密文長度）。全平台，不記日誌、不落檔 |
+| `close_sync_session` | `sync_lan.rs` | useSyncStore | `sid: String` | `Result<(), ()>`，只關閉符合 sid 的入口 |
 | `request_app_restart` | `lib.rs` | main-window.ts | — | `()` |
 | `update_hotkey_config` | `lib.rs` | useSettingsStore | `trigger_key: TriggerKey, trigger_mode: TriggerMode` | `Result<(), String>` |
 | `get_hud_target_position` | `lib.rs` | — | `app: AppHandle` | `Result<HudTargetPosition, String>` |
 | `get_os_theme` | `lib.rs` | lib/theme.ts | — | `Option<String>`（`"dark"` \| `"light"`，非 Windows 回 `null`） |
 | `update_tray_recent` | `lib.rs` | useHistoryStore（主視窗） | `items: { id, text }[]`（最近 5 筆成功記錄，整理後優先）, `labels: { recentHint, openMain, quit }` | `Result<(), String>`（重建選單列選單；點最近某句＝以記錄 ID 找回完整文字寫剪貼簿） |
 | `set_dock_icon_hidden` | `lib.rs` | useSettingsStore | `hidden: bool` | `Result<(), String>`（macOS 切換啟用策略 Accessory／Regular，其他平台不做事；gh-82） |
+| `get_auto_start_enabled` | `plugins/autostart.rs` | useSettingsStore | `app: AppHandle`，僅 macOS 另有 `initialize?: bool`（首次預設開啟） | `Result<bool, String \| { code, legacyEnabled: bool }>`。macOS 13+ 打包版僅在新服務未註冊、舊 plist 獲准且尚未處理時遷移。待核准、找不到服務、註冊後仍未註冊分別拒絕並以 code 回傳 `requiresApproval`、`notFound`、`notRegistered`，legacyEnabled 表示舊項目是否仍獲准，供開關顯示及關閉。一般未註冊回 false。其他平台與舊版／開發模式沿用 plugin |
+| `set_auto_start_enabled` | `plugins/autostart.rs` | useSettingsStore | `app: AppHandle, enabled: bool` | `Result<(), String \| { code, legacyEnabled: bool }>`。macOS 13+ 打包版確認 Enabled 才回報啟用並清理舊檔，啟用時狀態錯誤同上。關閉先清舊檔再取消註冊，失敗回傳錯誤。其他平台與舊版／開發模式沿用 plugin |
 | `reassert_hud_topmost` | `lib.rs` | useVoiceFlowStore | `app: AppHandle` | `Result<(), String>`（Windows：HUD 每次顯示後 `SetWindowPos(HWND_TOPMOST)` 不搶焦點重排；前端只在 Windows 呼叫；其他平台不做事；gh-88） |
 | `paste_text` | `plugins/clipboard_paste.rs` | useVoiceFlowStore | `text: String` | `Result<(), ClipboardError>` |
 | `copy_to_clipboard` | `plugins/clipboard_paste.rs` | HistoryView | `text: String` | `Result<(), ClipboardError>` |
@@ -89,6 +95,8 @@ paths:
 | `audio:waveform` | audio_recorder.rs | `AUDIO_WAVEFORM` | `WaveformPayload { levels: [f32; 6] }` |
 | `audio:preview-level` | audio_recorder.rs | `AUDIO_PREVIEW_LEVEL` | `AudioPreviewLevelPayload { level: f32 }` |
 | `lecture:prepare-progress` | fork_lecture.rs（解碼中每 0.5 秒） | `LECTURE_PREPARE_PROGRESS` | `LecturePrepareProgressPayload { jobId, stage: decoding \| converting, processedMs, totalMs }` |
+| `sync:sent` | sync_bundle.rs（完整寫出長度與密文，不代表手機已套用） | `SYNC_SENT` | `SyncSentPayload`（`{ sid: string }`） |
+| `main-window:visibility` | lib.rs（主視窗隱藏、最小化與恢復） | `MAIN_WINDOW_VISIBILITY` | `MainWindowVisibilityPayload`（boolean，false 關碼、true 恢復被中斷的待命摘要） |
 | `main-window:navigate` | lib.rs（macOS 應用程式選單「Settings… ⌘,」，先 show 主視窗） | `MAIN_WINDOW_NAVIGATE` | `{ path: string }`（目前只送 `/settings`；前端不讀 payload，收到就進入設定模式） |
 
 ## Frontend-only Events（不經 Rust）
