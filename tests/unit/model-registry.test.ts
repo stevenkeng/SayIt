@@ -5,17 +5,28 @@ import {
   findLlmModelConfig,
   getDefaultModelIdForProvider,
   getEffectiveLlmModelId,
+  isDeepgramModelId,
+  isOpenRouterModelId,
   LLM_MODEL_LIST,
   WHISPER_MODEL_LIST,
 } from "../../src/lib/modelRegistry";
 import models from "../fixtures/sync-ios/models.json";
 
+// Fork：iPhone App 是上游的，只認得上游的模型；fixture 保留上游清單，比對前先拿掉 fork 加的模型
+const FORK_ONLY_ANTHROPIC_MODEL_IDS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-sonnet-5"];
+
+function isForkOnlyLlmModel({ providerId, id }: { providerId: string; id: string }): boolean {
+  return providerId === "openrouter" || (providerId === "anthropic" && FORK_ONLY_ANTHROPIC_MODEL_IDS.includes(id));
+}
+
 it("iOS 掃碼同步的模型清單與桌面一致", () => {
   const llm = Object.entries(models.llm).flatMap(([providerId, ids]) =>
     ids.map((id) => [providerId, id]),
   );
-  expect(llm.sort()).toEqual(LLM_MODEL_LIST.map(({ providerId, id }) => [providerId, id]).sort());
-  expect([...models.whisper].sort()).toEqual(WHISPER_MODEL_LIST.map(({ id }) => id).sort());
+  const upstreamDesktopLlm = LLM_MODEL_LIST.filter((model) => !isForkOnlyLlmModel(model));
+  expect(llm.sort()).toEqual(upstreamDesktopLlm.map(({ providerId, id }) => [providerId, id]).sort());
+  const upstreamDesktopWhisper = WHISPER_MODEL_LIST.filter(({ id }) => !isOpenRouterModelId(id) && !isDeepgramModelId(id));
+  expect([...models.whisper].sort()).toEqual(upstreamDesktopWhisper.map(({ id }) => id).sort());
 });
 
 describe("modelRegistry — 各 provider 預設模型（2026-11 拍板）", () => {
