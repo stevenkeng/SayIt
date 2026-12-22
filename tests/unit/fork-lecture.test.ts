@@ -1465,6 +1465,27 @@ describe("useForkLectureStore: resume", () => {
     expect(store.fileList.map((file) => file.name)).toEqual(["a.m4a"]);
   });
 
+  it("a preview with one failed part ends only after the other parts it sent are back and saved", async () => {
+    const disk = fakeDisk();
+    let finish: (value: unknown) => void = () => {};
+    routeInvoke({
+      [FIRST]: () => { throw "Groq API returned error (401): invalid key"; },
+      [LAST]: () => new Promise((resolve) => { finish = resolve; }),
+    }, disk.handlers);
+    const store = await startStore();
+    const file = await addOne(store);
+    store.setPreviewRange(file.id, 0, 13 * MINUTE);
+    const running = store.runPreview(file.id);
+    await vi.waitFor(() => expect(sentFiles()).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // 還有一段在路上：關閉 App 仍然要先問
+    expect(store.isRunning).toBe(true);
+    finish(transcription("第三段。"));
+    expect(await running).toBeNull();
+    expect(file.previewErrorDetail).toContain("401");
+    expect(onDisk(disk).parts[2].previewTexts).toEqual([{ sttModelId: MAI, text: "第三段。" }]);
+  });
+
   it("tells Rust which WAV folders are still in use when it reads another file", async () => {
     routeInvoke({});
     const store = await startStore();

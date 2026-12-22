@@ -1534,6 +1534,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
         const termList = await vocabularyStore.getWhisperTermList(settingsStore.isSmartDictionaryEnabled);
         const textMap = new Map<string, string>();
         const queue = [...prepared.partList];
+        const failureList: unknown[] = [];
         const worker = async () => {
           while (queue.length > 0 && !run.stopped) {
             const part = queue.shift()!;
@@ -1542,7 +1543,15 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
               textMap.set(part.id, paidText);
               continue;
             }
-            const text = await transcribePreviewPart(run, part, termList);
+            let text: string;
+            try {
+              text = await transcribePreviewPart(run, part, termList);
+            } catch (error) {
+              // 不再送新的段，但等已經送出的段回來存好，才算結束
+              queue.length = 0;
+              failureList.push(error);
+              return;
+            }
             // 停止後才回來的結果也算錢、也留著：這次已經付了
             addSttSpend(file, settings.sttModelId, part.endMs - part.startMs);
             part.previewTexts.push({ sttModelId: settings.sttModelId, text });
@@ -1552,6 +1561,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
         };
         await Promise.all(Array.from({ length: LECTURE_CONCURRENCY }, worker));
         if (run.stopped) return null;
+        if (failureList.length > 0) throw failureList[0];
         partTextList = prepared.partList.map((part) => ({ partId: part.id, text: textMap.get(part.id) ?? "" }));
       }
       const raw = partTextList.map((item) => item.text.trim()).filter((text) => text !== "").join("\n\n");
