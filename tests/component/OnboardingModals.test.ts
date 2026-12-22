@@ -9,7 +9,7 @@ let useSettingsStore: typeof import("../../src/stores/useSettingsStore").useSett
 import i18n from "../../src/i18n";
 
 const h = vi.hoisted(() => ({
-  data: new Map<string, unknown>(), invoke: vi.fn(), download: vi.fn(), save: vi.fn(),
+  data: new Map<string, unknown>(), invoke: vi.fn(), download: vi.fn(), install: vi.fn(), save: vi.fn(),
   listeners: new Map<string, (event: unknown) => void>(), visible: true,
 }));
 vi.mock("@tauri-apps/plugin-store", () => ({ load: async () => ({
@@ -30,7 +30,7 @@ vi.mock("../../src/lib/database", () => ({ getDatabaseInitError: () => null, get
 vi.mock("../../src/stores/useVocabularyStore", () => ({ useVocabularyStore: () => ({ fetchTermList: vi.fn().mockResolvedValue(undefined), inboxCount: 0 }) }));
 vi.mock("../../src/composables/useCrossWindowSettingsSync", () => ({ useCrossWindowSettingsSync: vi.fn() }));
 vi.mock("../../src/lib/autoUpdater", () => ({
-  checkForAppUpdate: vi.fn(async () => ({ status: "update-available", version: "0.18.0" })), downloadUpdate: h.download,
+  checkForAppUpdate: vi.fn(async () => ({ status: "update-available", version: "0.18.0" })), downloadUpdate: h.download, installAndRelaunch: h.install,
 }));
 
 const slot = { template: "<div><slot /></div>" };
@@ -56,7 +56,7 @@ beforeEach(async () => {
   ({ useSettingsStore } = await import("../../src/stores/useSettingsStore"));
   h.visible = true;
   setActivePinia(createPinia()); h.data.clear(); h.listeners.clear();
-  h.save.mockReset().mockResolvedValue(undefined); h.invoke.mockReset().mockResolvedValue(false); h.download.mockReset().mockResolvedValue(undefined);
+  h.save.mockReset().mockResolvedValue(undefined); h.invoke.mockReset().mockResolvedValue(false); h.download.mockReset().mockResolvedValue(undefined); h.install.mockReset().mockResolvedValue(undefined);
   vi.stubGlobal("__APP_VERSION__", "0.17.0");
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -409,4 +409,45 @@ it.each([["Macintosh", "iPhone 自動同步"], ["Windows", "用手機掃碼"]])(
   expect(wrapper.getComponent({ name: "SiteHeader" }).props("title")).toBe("同步到手機");
   await router.push("/settings/general");
   expect(wrapper.find('a[href="/sync"]').exists()).toBe(false);
+});
+
+// Fork：音檔還在轉錄時，兩種更新流程都要先問才重啟
+it.each(["auto-install", "manual-update"])("%s：音檔還在轉錄時先問，不同意就不安裝，同意才安裝", async (flow) => {
+  h.invoke.mockImplementation(async (command: string) => command === "get_permission_status" ? true : undefined);
+  const settings = useSettingsStore();
+  settings.onboardingState = "done";
+  const { useForkLectureStore } = await import("../../src/stores/useForkLectureStore");
+  const lecture = useForkLectureStore();
+  const { wrapper } = await render();
+  lecture.runState = { fileId: "f1", phase: "transcribe", fileNumber: 1, fileCount: 1 };
+  const clickText = async (key: string) => {
+    const label = i18n.global.t(key);
+    const target = Array.from(document.querySelectorAll("button")).find((button) => button.textContent?.trim() === label);
+    expect(target, label).toBeDefined();
+    target!.click();
+    await flushPromises();
+  };
+  if (flow === "manual-update") {
+    await clickText("mainApp.update.checkUpdate");
+    await vi.waitFor(() => expect(modals()).toHaveLength(1));
+    await clickText("mainApp.update.startUpdate");
+  } else {
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(modals()).toHaveLength(1));
+    await clickText("mainApp.update.installRestart");
+  }
+  await vi.waitFor(() => expect(document.body.textContent).toContain(i18n.global.t("forkLecture.exit.updateTitle")));
+  expect(h.install).not.toHaveBeenCalled();
+  await clickText("forkLecture.exit.keepGoing");
+  expect(h.install).not.toHaveBeenCalled();
+  expect(lecture.isRunning).toBe(true);
+
+  // 更新留著：側欄的「立即安裝」再按一次，這次同意
+  await clickText("mainApp.update.installNow");
+  await clickText("mainApp.update.installRestart");
+  await clickText("forkLecture.exit.stopAndUpdate");
+  expect(h.install).not.toHaveBeenCalled();
+  lecture.runState = null;
+  await vi.waitFor(() => expect(h.install).toHaveBeenCalledTimes(1));
+  expect(wrapper.exists()).toBe(true);
 });

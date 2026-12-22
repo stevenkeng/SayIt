@@ -768,6 +768,8 @@ pub fn run() {
             plugins::transcription::transcribe_audio,
             plugins::transcription::retranscribe_from_file,
             plugins::transcription::test_whisper_connection,
+            plugins::fork_exit_guard::fork_exit_guard_set,
+            plugins::fork_exit_guard::fork_quit_app,
             plugins::fork_lecture::fork_lecture_prepare,
             plugins::fork_lecture::fork_lecture_cancel_prepare,
             plugins::fork_lecture::fork_lecture_split_chunk,
@@ -935,6 +937,10 @@ pub fn run() {
                 })?;
             }
 
+            // Fork：音檔還在轉錄時，⌘Q 與 Dock 的「結束」先問
+            #[cfg(target_os = "macos")]
+            plugins::fork_exit_guard::install(app.handle());
+
             let open_dashboard_item =
                 MenuItem::with_id(app, "open-dashboard", "開啟 Dashboard", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit SayIt", true, None::<&str>)?;
@@ -1019,6 +1025,12 @@ pub fn run() {
                         });
                     }
                     show_main_window(app_handle);
+                }
+                // Fork：音檔還在轉錄時，關閉前先問
+                tauri::RunEvent::ExitRequested { api, .. } => {
+                    if plugins::fork_exit_guard::ask_first(app_handle) {
+                        api.prevent_exit();
+                    }
                 }
                 tauri::RunEvent::Exit => {
                     log::info!("[app] Exit: starting graceful shutdown...");

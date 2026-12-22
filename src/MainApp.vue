@@ -22,6 +22,7 @@ import AccessibilityGuide from "./components/AccessibilityGuide.vue";
 import MigrationNoticeDialog from "./components/MigrationNoticeDialog.vue";
 import OnboardingDialog from "./components/OnboardingDialog.vue";
 import CommandPalette from "./components/CommandPalette.vue";
+import LectureExitGuard from "./components/fork/LectureExitGuard.vue";
 import SiteHeader from "./components/SiteHeader.vue";
 import SidebarStatus from "./components/SidebarStatus.vue";
 import { Button } from "@/components/ui/button";
@@ -168,9 +169,13 @@ async function autoCheckAndDownload() {
   }
 }
 
+// Fork：音檔還在轉錄時，安裝更新前先問
+const lectureExitGuard = ref<InstanceType<typeof LectureExitGuard> | null>(null);
+
 // 使用者在自動流程的 AlertDialog 中點「安裝並重啟」
 async function handleAutoInstall() {
   showAutoInstallDialog.value = false;
+  if (!(await lectureExitGuard.value?.confirm("update"))) return;
   updateState.value = "installing";
   try {
     const { installAndRelaunch } = await import("./lib/autoUpdater");
@@ -236,8 +241,15 @@ async function handleManualUpdate() {
   showManualUpdateDialog.value = false;
   updateState.value = "downloading";
   try {
-    const { downloadInstallAndRelaunch } = await import("./lib/autoUpdater");
-    await downloadInstallAndRelaunch();
+    // Fork：下載完、重啟之前才問（下載時也可能開始轉錄）；不同意就留著「立即安裝」
+    const { downloadUpdate, installAndRelaunch } = await import("./lib/autoUpdater");
+    await downloadUpdate();
+    if (!(await lectureExitGuard.value?.confirm("update"))) {
+      updateState.value = "ready-to-install";
+      return;
+    }
+    updateState.value = "installing";
+    await installAndRelaunch();
   } catch (err) {
     console.error("[main-window] Manual update failed:", err);
     updateFeedback.show("error", t("mainApp.update.updateFailed"));
@@ -510,6 +522,9 @@ onUnmounted(() => {
     :visible="true"
     @close="showAccessibilityGuide = false"
   />
+
+  <!-- Fork -->
+  <LectureExitGuard ref="lectureExitGuard" />
 
   <!-- 自動流程 AlertDialog：更新已下載，詢問是否安裝重啟 -->
   <AlertDialog v-if="activeModal === 'auto-install'" :open="true">
