@@ -1212,13 +1212,14 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
       part.errorMessage = "";
       part.errorDetail = "";
     }
+    // 讀不到音檔時，失敗的段仍然是失敗：逐字稿要看得出缺了哪裡
+    if (!(await restoreAudio(run, file))) return;
     for (const part of file.parts) {
       if (part.status === "failed") {
         part.status = "queued";
         part.attempts = 0;
       }
     }
-    if (!(await restoreAudio(run, file))) return;
     const queue = file.parts.filter((part) => part.status === "queued").map((part) => part.id);
     try {
       const termList = await vocabularyStore.getWhisperTermList(settingsStore.isSmartDictionaryEnabled);

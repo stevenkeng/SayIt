@@ -1281,6 +1281,33 @@ describe("useForkLectureStore: resume", () => {
     }
   });
 
+  it("keeps a failed part marked as failed when the recording cannot be read, so the transcript still shows the gap", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ [FIRST]: "第一段。", [LAST]: "第三段。" }, disk.handlers);
+    const first = await startStore();
+    await addOne(first);
+    await first.startRun();
+    const saved = JSON.parse([...disk.files.values()][0]);
+    saved.parts[2] = { ...saved.parts[2], status: "failed", text: "" };
+    disk.files.set(saved.id, JSON.stringify(saved));
+
+    invokeMock.mockReset();
+    const store = await (async () => {
+      routeInvoke({}, disk.handlers);
+      const route = invokeMock.getMockImplementation()!;
+      invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+        if (command === "fork_lecture_prepare") throw "LECTURE_NOT_FOUND: gone";
+        return route(command, args);
+      });
+      return restart();
+    })();
+    const file = store.fileList[0];
+    await store.startRun(file.id);
+    expect(rawTranscriptOf(file)).toContain("07:00–13:00");
+    expect(onDisk(disk).parts[2].status).toBe("failed");
+    expect(store.estimate.fileCount).toBe(0);
+  });
+
   it("keeps the text of a preview over a restart, so the full run does not pay for it again", async () => {
     const disk = fakeDisk();
     const cut = {
