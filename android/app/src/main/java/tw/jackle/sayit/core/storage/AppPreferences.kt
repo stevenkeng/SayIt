@@ -76,6 +76,16 @@ class AppPreferences internal constructor(private val prefs: SharedPreferences) 
                 .putBoolean("short_text_migrated", true)
                 .apply()
         }
+        if (!prefs.contains("ui_locale") && (prefs.contains("prompt_preset") || prefs.contains("custom_prompt"))) {
+            val preset = prefs.getString("prompt_preset", null)
+            val text = prefs.getString("custom_prompt", null)
+            val edit = prefs.edit().remove("prompt_preset").remove("custom_prompt")
+            if (!text.isNullOrBlank()) edit.putString("local_custom_prompt", text)
+            if (preset != null && (preset != PromptPreset.CUSTOM.id || !text.isNullOrBlank())) {
+                edit.putString("local_prompt_preset", preset)
+            }
+            edit.apply()
+        }
     }
 
     val uiLocale: String get() = prefs.getString("ui_locale", null) ?: "zh-TW"
@@ -155,21 +165,59 @@ class AppPreferences internal constructor(private val prefs: SharedPreferences) 
         get() = prefs.getBoolean("enhancement_enabled", true)
         set(value) { prefs.edit().putBoolean("enhancement_enabled", value).apply() }
 
+    // 舊版欄位照舊接收同步，本機選擇一律成對寫入或清除。
     var enhancementProvider: EnhancementProvider
-        get() = EnhancementProvider.fromId(prefs.getString("enhancement_provider", null))
-        set(value) { prefs.edit().putString("enhancement_provider", value.id).apply() }
+        get() = EnhancementProvider.fromId(prefs.getString("local_enhancement_provider", null)
+            ?: prefs.getString("enhancement_provider", null))
+        set(value) {
+            val model = if (value == enhancementProvider) enhancementModel else ModelCatalog.defaultModelFor(value).id
+            selectModel(value, model)
+        }
 
     var enhancementModel: String
-        get() = ModelCatalog.resolveModel(enhancementProvider, prefs.getString("enhancement_model", null))
-        set(value) { prefs.edit().putString("enhancement_model", value).apply() }
+        get() = ModelCatalog.resolveModel(enhancementProvider, prefs.getString("local_enhancement_model", null)
+            ?: prefs.getString("enhancement_model", null))
+        set(value) { selectModel(enhancementProvider, value) }
 
-    var promptPreset: PromptPreset
-        get() = PromptPreset.fromId(prefs.getString("prompt_preset", null))
-        set(value) { prefs.edit().putString("prompt_preset", value.id).apply() }
+    private fun selectModel(provider: EnhancementProvider, model: String) {
+        prefs.edit().putString("local_enhancement_provider", provider.id)
+            .putString("local_enhancement_model", model).apply()
+    }
 
-    var customPrompt: String
-        get() = prefs.getString("custom_prompt", "") ?: ""
-        set(value) { prefs.edit().putString("custom_prompt", value).apply() }
+    val canFollowComputer: Boolean
+        get() {
+            val provider = prefs.getString("enhancement_provider", null)
+            val model = prefs.getString("enhancement_model", null)
+            return prefs.contains("local_enhancement_provider") &&
+                ModelCatalog.models.any { it.provider.id == provider && it.id == model }
+        }
+
+    fun followComputer() {
+        prefs.edit().remove("local_enhancement_provider").remove("local_enhancement_model").apply()
+    }
+
+    val hasSyncedPrompt: Boolean get() = prefs.contains("prompt_preset")
+    val localCustomPrompt: String? get() = prefs.getString("local_custom_prompt", null)
+    val syncedCustomPrompt: String? get() = prefs.getString("custom_prompt", null)
+
+    // null 代表跟電腦一致。尚未同步時顯示精簡，但不把預設值寫成本機選擇。
+    var selectedPrompt: PromptPreset?
+        get() {
+            val local = prefs.getString("local_prompt_preset", null)
+            return if (local == null && hasSyncedPrompt) null else PromptPreset.fromId(local)
+        }
+        set(value) { prefs.edit().putString("local_prompt_preset", value?.id).apply() }
+
+    val promptPreset: PromptPreset
+        get() = selectedPrompt ?: PromptPreset.fromId(prefs.getString("prompt_preset", null))
+
+    val customPrompt: String
+        get() = (if (selectedPrompt == null) syncedCustomPrompt else localCustomPrompt).orEmpty()
+
+    fun saveCustomPrompt(text: String) {
+        prefs.edit().putString("local_prompt_preset", PromptPreset.CUSTOM.id)
+            .putString("local_custom_prompt", text).apply()
+    }
 
     val shortTextEnabled: Boolean get() = prefs.getBoolean("short_text_enabled", false)
     val shortTextClamped: Boolean get() = prefs.getBoolean("short_text_clamped", false)
@@ -191,6 +239,15 @@ class AppPreferences internal constructor(private val prefs: SharedPreferences) 
     var recordRetention: RecordRetention
         get() = RecordRetention.fromId(prefs.getString("record_retention", null))
         set(value) { prefs.edit().putString("record_retention", value.id).apply() }
+
+    var floatingMicConsent: Boolean
+        get() = prefs.getBoolean("floating_mic_consent", false)
+        set(value) { prefs.edit().putBoolean("floating_mic_consent", value).apply() }
+
+    /** 看過浮動麥克風推薦（引導頁或首頁卡片，選了設定或跳過都算），之後兩處都不再推薦。 */
+    var floatingIntroSeen: Boolean
+        get() = prefs.getBoolean("floating_intro_seen", false)
+        set(value) { prefs.edit().putBoolean("floating_intro_seen", value).apply() }
 
     var groqAudioConsent: Boolean
         get() = prefs.getBoolean("groq_audio_consent", false)

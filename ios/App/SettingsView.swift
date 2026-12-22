@@ -60,8 +60,35 @@ struct TranscriptionSettingsView: View {
     var back = "設定"
     @State private var apiKey = ""
     @State private var provider = EnhancementProvider.groq
+    @State private var pickedKeyProvider = false
     @State private var confirmsDelete = false
+    @FocusState private var editingKey: Bool
     @AppStorage(RecordPreferences.forceTraditionalChineseKey, store: UserDefaults(suiteName: RecordPreferences.group)) private var forcesTraditionalChinese = false
+    @SceneStorage("promptDraft") private var draft: String?
+    @State private var editingPrompt = false
+    @State private var savedPrompt = false
+    @State private var dropsDraft = false
+
+    private func promptRow(_ mode: String?, _ title: String, _ subtitle: String) -> some View {
+        let selected = model.store.localPromptMode ?? (model.settings?.hasSync == true ? nil : "minimal")
+        return Button {
+            if mode == "custom" {
+                do {
+                    if draft == nil { draft = try model.store.beginCustomPrompt() }
+                    editingPrompt = true
+                } catch {
+                    model.message = "無法讀取整理指示，請再試一次。"
+                }
+            } else {
+                model.store.selectPrompt(mode)
+                draft = nil
+            }
+            model.refresh()
+        } label: {
+            AppRow(title: title, subtitle: subtitle, icon: selected == mode ? "checkmark.circle.fill" : "circle")
+        }
+    }
+
     var body: some View {
         AppPage(title: "轉錄與整理", back: back) {
             Label("金鑰", systemImage: "key").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppStyle.secondary)
@@ -72,13 +99,14 @@ struct TranscriptionSettingsView: View {
                 }
                 Picker("服務", selection: $provider) { ForEach(EnhancementProvider.allCases, id: \.self) { Text($0.displayName).tag($0) } }.padding(.horizontal, 16)
                     .disabled(model.source == nil)
-                SecureField("貼上金鑰", text: $apiKey).textInputAutocapitalization(.never).autocorrectionDisabled().padding(16)
+                    .onChange(of: provider) { apiKey = "" } // 換服務就清掉輸入，免得把上一家的金鑰存到這一家
+                SecureField("貼上金鑰", text: $apiKey).focused($editingKey).textInputAutocapitalization(.never).autocorrectionDisabled().padding(16)
                     .disabled(model.source == nil)
                 if provider == .groq {
                     Link("到 Groq 申請金鑰 ↗", destination: AppStyle.groqKeysURL).frame(minHeight: 44)
                     Link("看圖文教學", destination: AppStyle.groqKeyTutorialURL).frame(minHeight: 44)
                 }
-                Button("儲存金鑰") { model.saveKey(apiKey, provider: provider); apiKey = "" }.frame(minHeight: 44)
+                Button("儲存金鑰") { if model.saveKey(apiKey, provider: provider) { apiKey = "" } }.frame(minHeight: 44)
                     .disabled(model.source == nil || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button { confirmsDelete = true } label: { AppRow(title: "刪除 \(provider.displayName) 金鑰", subtitle: model.source?.deleteHint ?? "", chevron: true, destructive: true) }
                     .disabled(model.source == nil)
@@ -87,36 +115,111 @@ struct TranscriptionSettingsView: View {
                 Label("目前選了 \(settings.provider.displayName)，但沒有它的金鑰——AI 整理會先跳過", systemImage: "exclamationmark.circle")
                     .font(.system(size: 14)).padding(14).foregroundStyle(AppStyle.warning).background(AppStyle.warningBackground, in: RoundedRectangle(cornerRadius: 16))
             }
+            if let settings = model.settings, let catalog = try? model.store.resources.get().catalog {
+                Label("整理服務", systemImage: "sparkles").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppStyle.secondary)
+                AppPanel {
+                    ForEach(EnhancementProvider.allCases, id: \.self) { service in
+                        let hint = service.keyHint(in: model.keyStatuses)
+                        let selected = settings.snapshot.provider == service
+                        Button {
+                            if hint != nil {
+                                provider = service
+                                editingKey = true
+                            } else if let item = catalog.llm[service.rawValue]?.first(where: \.isDefault) {
+                                model.store.localChoice = (service, selected ? settings.snapshot.model : item.id)
+                                model.refresh()
+                            }
+                        } label: {
+                            AppRow(title: service.displayName, subtitle: hint ?? "", icon: selected ? "checkmark.circle.fill" : "circle")
+                                .opacity(hint == nil ? 1 : 0.5)
+                        }
+                    }
+                    if settings.canFollow {
+                        Button("跟電腦一致") { model.store.localChoice = nil; model.refresh() }.frame(minHeight: 44)
+                    }
+                }
+                if let models = catalog.llm[settings.snapshot.provider.rawValue] {
+                    AppPanel {
+                        ForEach(models) { item in
+                            Button {
+                                model.store.localChoice = (settings.snapshot.provider, item.id)
+                                model.refresh()
+                            } label: {
+                                AppRow(title: item.displayName, subtitle: item.id, icon: settings.snapshot.model == item.id ? "checkmark.circle.fill" : "circle")
+                            }
+                        }
+                    }.disabled(settings.snapshot.provider.keyHint(in: model.keyStatuses) != nil)
+                }
+                if settings.snapshot.provider != .transcriptionOnly {
+                    Label("整理方式", systemImage: "text.alignleft").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppStyle.secondary)
+                    AppPanel {
+                        if settings.hasSync { promptRow(nil, "跟電腦一致", "使用電腦上的整理設定") }
+                        promptRow("minimal", "精簡整理", "去贅字、修錯字、補標點，保留原本語氣與語序")
+                        promptRow("active", "積極整理", "整理得更通順有條理，適合長段口述與草稿")
+                        promptRow("custom", "自訂指示", "照你自己寫的系統指示整理")
+                    }
+                }
+            }
             Label("這支 iPhone", systemImage: "iphone").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppStyle.secondary)
             AppPanel {
                 Toggle(isOn: $forcesTraditionalChinese) {
                     AppRow(title: "固定輸出繁體中文", subtitle: "轉出的中文一律用繁體（台灣用字），沒有電腦也能用。說日文時，部分漢字也會被轉成繁體。")
                 }.padding(.trailing, 16).tint(AppStyle.ink)
             }
-            Label(model.source?.title ?? "同步設定", systemImage: "laptopcomputer").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppStyle.secondary)
+            Label("生效設定", systemImage: "slider.horizontal.3").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppStyle.secondary)
             AppPanel {
                 if let settings = model.snapshot {
                     AppRow(title: "轉文字模型", subtitle: "Groq · \(settings.whisperModel)")
                     if settings.provider != .transcriptionOnly {
                         AppRow(title: "AI 整理", subtitle: "\(settings.provider.displayName) · \(settings.model)")
-                        NavigationLink {
-                            AppPage(title: "整理指示") {
-                                Text(model.source?.updateHint ?? "唯讀").font(.system(size: 13.5)).foregroundStyle(AppStyle.secondary)
-                                Text(settings.systemPrompt).textSelection(.enabled).font(.system(size: 16)).padding(16).background(AppStyle.card, in: RoundedRectangle(cornerRadius: 18))
-                            }
-                        } label: { AppRow(title: "整理指示", subtitle: "點開看全文（\(settings.systemPrompt.count) 字）", chevron: true) }
                     } else { AppRow(title: "AI 整理", subtitle: "只轉錄") }
-                    AppRow(title: "輸出語言", subtitle: settings.transcriptLocale + (forcesTraditionalChinese ? "（漢字字形採用 iPhone 設定：繁體）" : ""))
+                    AppRow(title: model.settings?.hasSync == true ? "輸出語言" : "提示詞語系", subtitle: settings.transcriptLocale + (forcesTraditionalChinese ? "（漢字字形採用 iPhone 設定：繁體）" : ""))
                     AppRow(title: "短文字門檻", subtitle: "未滿 \(settings.threshold) 字不整理")
-                    AppRow(title: "更新", subtitle: KeyboardOnboarding.localTime(settings.updatedAt))
+                    if model.settings?.hasSync == true { AppRow(title: "同步更新", subtitle: KeyboardOnboarding.localTime(settings.updatedAt)) }
                     if !model.syncError.isEmpty { AppRow(title: "讀取問題", subtitle: model.syncError) }
                 } else { AppRow(title: model.source?.title ?? "同步設定", subtitle: model.syncError.isEmpty ? "還沒收到設定" : model.syncError) }
-                Text(model.source?.updateHint ?? "").font(.system(size: 13.5)).foregroundStyle(AppStyle.secondary).padding(16)
+            }
+        }
+        .sheet(isPresented: $editingPrompt, onDismiss: {
+            // 等編輯頁收完才清草稿與顯示提示：收起途中文字框還在讀草稿，提示也出不來
+            if dropsDraft { draft = nil }
+            if savedPrompt { model.message = "已儲存自訂整理指示" }
+            dropsDraft = false
+            savedPrompt = false
+        }) {
+            if let text = Binding($draft) {
+                VStack(spacing: 16) {
+                    Text("自訂指示").font(AppStyle.title(24))
+                    TextEditor(text: text).scrollContentBackground(.hidden)
+                        .padding(10).background(AppStyle.field, in: RoundedRectangle(cornerRadius: 16))
+                    if text.wrappedValue.unicodeScalars.count > 20_000 {
+                        Text("自訂指示超過 20,000 字元，請縮短後再儲存。").foregroundStyle(AppStyle.warning)
+                    }
+                    Button("儲存自訂指示") {
+                        model.store.saveCustomPrompt(text.wrappedValue)
+                        savedPrompt = true
+                        dropsDraft = true
+                        editingPrompt = false
+                        model.refresh()
+                    }.frame(minHeight: 44).disabled(!model.store.canSavePrompt(text.wrappedValue))
+                    Button("取消") {
+                        dropsDraft = true
+                        editingPrompt = false
+                    }.frame(minHeight: 44).foregroundStyle(AppStyle.secondary)
+                }.padding(20).foregroundStyle(AppStyle.ink).background(AppStyle.background)
             }
         }
         .confirmationDialog("刪除 \(provider.displayName) 金鑰？\(model.source?.deleteHint ?? "")", isPresented: $confirmsDelete, titleVisibility: .visible) {
             Button("刪除金鑰", role: .destructive) { model.deleteKey(provider) }
                 .disabled(model.source == nil)
+        }
+        .onAppear {
+            // 金鑰欄先選正在用的整理服務；Groq 金鑰還沒設時先選 Groq，轉錄要用到它
+            guard !pickedKeyProvider else { return }
+            model.refresh()
+            guard model.snapshot != nil else { return }
+            pickedKeyProvider = true
+            if model.keyStatuses[.groq] == "已設定", let current = model.snapshot?.provider, current != .transcriptionOnly { provider = current }
         }
     }
 }

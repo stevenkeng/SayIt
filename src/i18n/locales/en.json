@@ -12,7 +12,7 @@
       "detail": "In SayIt on your phone, tap “Sync from computer” and scan the code shown below. The Android app is currently in closed testing.",
       "heading": "Scan with your phone to sync"
     },
-    "update": "Update SayIt on your phone to the latest version first.",
+    "update": "Update SayIt on your phone to iPhone 1.1 or Android 1.1 first.",
     "keys": "Keys",
     "keysUnit": "",
     "settings": "Settings",
@@ -31,11 +31,13 @@
     "single": "Single sync code",
     "loop": "Repeating",
     "multi": "Multiple codes",
-    "multiWifi": "Multiple codes + Wi-Fi",
+    "pin": "Enter this code on your phone",
+    "sending": "Sending",
+    "failed": "Transfer failed. Select “Show sync code” to try again.",
     "fallback": "Can’t connect? Use multiple codes",
     "confirm": "Check your phone to make sure it received everything.",
     "back": "Back to sync",
-    "guide": "In SayIt on your phone, tap “Sync from computer” or go to Settings and tap “Update from computer”. Tap “Start scanning” and allow camera access.",
+    "guide": "In SayIt on your phone, tap “Sync from computer” or go to Settings and tap “Update from computer”. Tap “Start scanning” and allow camera access. Your phone and computer must be on the same Wi-Fi. After you scan, a 4-digit code appears here.",
     "aim": "Keep your camera pointed at the screen until your phone confirms it has all the codes. Missed codes will appear again.",
     "sent": "Sent",
     "wifiOnly": "Your dictionary is large. Connect your phone and computer to the same Wi-Fi network.",
@@ -43,7 +45,7 @@
     "remaining": "{time} left",
     "close": "Close sync code",
     "expired": "Sync code closed. Show it again to continue.",
-    "warning": "The code contains your keys, settings and dictionary. Don’t screenshot or share it. Shield your screen in public. If anyone photographs the code, replace your keys in each service’s console. Photos remain usable after the countdown ends.",
+    "warning": "Photos of these codes expose your API keys. The code contains your keys, settings and dictionary. Don’t screenshot or share it. Shield your screen in public. If anyone photographs the code, replace your keys in each service’s console. Photos remain usable after the countdown ends.",
     "skipped": "Skipped {providers} because the keys were unreadable or invalid. Paste them manually in your phone settings.",
     "errors": {
       "NO_GROQ": "Save a Groq key first.",
@@ -84,6 +86,11 @@
       "preset": "Preset",
       "custom": "Custom",
       "triggerKey": "Trigger Key",
+      "cancelKey": "Cancel recording key",
+      "cancelHint": "Use a single key, a key combination, or a modifier key on its own. Pressing it cancels right away, so choose a rarely used key such as F13, Right Option, or Right Alt. In a terminal or Claude Code, this also keeps ESC from interrupting the foreground app.",
+      "cancelReset": "The primary keys matched. The cancel recording key was reset to ESC.",
+      "keyConflict": "Use different primary keys for triggering and canceling a recording.",
+      "primaryRequired": "Press just one modifier key, or press a regular key with or without modifiers.",
       "customTriggerKey": "Custom Trigger Key",
       "releaseAllHint": "Release all keys first, then press the combination you want",
       "notSet": "Not Set",
@@ -602,10 +609,12 @@
       "conflictWarning": "This key ({displayName}) may conflict with system shortcuts. Consider choosing a different key",
       "capslockWarning": "CapsLock may be unstable in Hold mode on macOS. Consider using Toggle mode or choosing a different key",
       "presetHint": "This key is available in Preset mode. Consider switching to Preset mode",
+      "busy": "Stop recording audio before setting a shortcut.",
+      "cancelRecordingTimeout": "No key detected. Try another key.",
       "recordingTimeout": "No key detected. Some system keys cannot be recorded. Try another key, or choose a supported key in Preset mode.",
       "unsupportedKey": "This key is not supported",
       "keycodeCollision": "This key shares the same keycode as {target} on macOS. Both will trigger simultaneously",
-      "escReserved": "ESC is reserved as the global abort key and cannot be used as a trigger key"
+      "escReserved": "ESC cannot trigger a recording. The trigger and cancel shortcuts must also have different primary keys."
     }
   },
   "format": {
@@ -646,8 +655,8 @@
     },
     "upgradeNotice": {
       "title": "What's New in SayIt",
-      "item1": "Bring your computer settings to your phone — scan the sync code on your computer and your keys, cleanup settings and dictionary come over in one go, without the cloud (Android app and iPhone scanning coming soon)",
-      "item2": "Windows crash fix — SayIt no longer crashes when certain input methods are in use",
+      "item1": "Choose your own cancel key — stop a recording with something other than ESC: a single key, a key combination, or just ⌥ or Ctrl on its own",
+      "item2": "Safer phone sync — after scanning, you enter the 4-digit code shown on your computer before anything is sent (requires version 1.1.0 on your phone)",
       "dismiss": "Got it"
     },
     "status": {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/nicedoc/resources/main/tauri-conf-v2.json",
   "productName": "SayIt Fork",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "identifier": "io.github.stevenkeng.sayit",
   "build": {
     "beforeDevCommand": "pnpm dev",

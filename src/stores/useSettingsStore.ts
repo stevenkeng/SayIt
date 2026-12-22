@@ -1,3 +1,4 @@
+import { toast } from "vue-sonner";
 import { defineStore } from "pinia";
 import { ref, computed, type Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -24,6 +25,7 @@ import {
   getKeyDisplayName,
   getComboTriggerKeyDisplayName,
   getChordTriggerKeyDisplayName,
+  getTriggerKeycodes,
   getPlatformKeycode,
   isPresetEquivalentKey,
   getDangerousKeyWarning,
@@ -102,6 +104,13 @@ const DEFAULT_HIDE_DOCK_ICON = false;
 const DEFAULT_START_HIDDEN = false;
 const IS_MACOS = navigator.userAgent.includes("Mac");
 
+type CancelKey = ComboTriggerKey["combo"];
+const DEFAULT_CANCEL_KEY: CancelKey = { keycode: getPlatformKeycode("Escape")!, modifiers: [] };
+
+function showCancelReset() {
+  toast.warning(i18n.global.t("settings.hotkey.cancelReset"), { duration: Infinity, closeButton: true });
+}
+
 function getDefaultTriggerKey(): TriggerKey {
   const isMac = navigator.userAgent.includes("Mac");
   return isMac ? "fn" : "rightAlt";
@@ -120,6 +129,7 @@ const PRESET_KEY_DISPLAY_NAMES: Record<string, string> = {
 };
 
 export const useSettingsStore = defineStore("settings", () => {
+  const cancelKey = ref<CancelKey>(DEFAULT_CANCEL_KEY);
   const hotkeyConfig = ref<HotkeyConfig | null>(null);
   const triggerMode = computed<TriggerMode>(
     () => hotkeyConfig.value?.triggerMode ?? "hold",
@@ -321,6 +331,7 @@ export const useSettingsStore = defineStore("settings", () => {
       await invoke("update_hotkey_config", {
         triggerKey: key,
         triggerMode: mode,
+        cancelKey: cancelKey.value,
       });
     } catch (err) {
       console.error(
@@ -337,7 +348,7 @@ export const useSettingsStore = defineStore("settings", () => {
     await emitEvent(SETTINGS_UPDATED, payload);
   }
 
-  async function loadSettings() {
+  async function loadSettings(isMainWindow = false) {
     if (isLoaded.value) return;
 
     try {
@@ -538,6 +549,16 @@ export const useSettingsStore = defineStore("settings", () => {
         savedCopyTranscriptionToClipboard ??
         DEFAULT_COPY_TRANSCRIPTION_TO_CLIPBOARD;
 
+      const savedCancel = await store.get<CancelKey>("hotkeyCancelKey") ?? DEFAULT_CANCEL_KEY;
+      const conflict = getTriggerKeycodes(key).includes(savedCancel.keycode);
+      cancelKey.value = conflict ? DEFAULT_CANCEL_KEY : savedCancel;
+      // HUD 也載入設定，只有主視窗寫回並提示。
+      if (conflict && isMainWindow) {
+        await store.set("hotkeyCancelKey", DEFAULT_CANCEL_KEY);
+        await store.save();
+        showCancelReset();
+      }
+
       // Sync saved (or default) config to Rust on startup
       await syncHotkeyConfigToRust(key, mode);
       isLoaded.value = true;
@@ -574,14 +595,37 @@ export const useSettingsStore = defineStore("settings", () => {
     migrationNoticePending.value = false;
   }
 
-  async function saveHotkeyConfig(key: TriggerKey, mode: TriggerMode) {
+  function checkRecordingConflict(key: TriggerKey, cancelCode: number) {
+    if (getTriggerKeycodes(key).includes(cancelCode)) {
+      throw new Error(i18n.global.t("settings.hotkey.keyConflict"));
+    }
+  }
+
+  async function saveCancelKey({
+    keycode, modifiers, chordKeycodes = [],
+  }: CancelKey & { chordKeycodes?: number[] }) {
+    if (chordKeycodes.length >= 2) {
+      throw new Error(i18n.global.t("settings.hotkey.primaryRequired"));
+    }
+    const key = hotkeyConfig.value?.triggerKey ?? getDefaultTriggerKey();
+    checkRecordingConflict(key, keycode);
+    await saveHotkeyConfig(key, triggerMode.value, { keycode, modifiers });
+  }
+
+  async function saveHotkeyConfig(key: TriggerKey, mode: TriggerMode, cancel = cancelKey.value) {
     try {
       const store = await load(STORE_NAME);
+      const conflict = getTriggerKeycodes(key).includes(cancel.keycode);
+      const nextCancel = conflict ? DEFAULT_CANCEL_KEY : cancel;
+      await store.set("hotkeyCancelKey", nextCancel);
       await store.set("hotkeyTriggerKey", key);
       await store.set("hotkeyTriggerMode", mode);
       await store.save();
 
       hotkeyConfig.value = { triggerKey: key, triggerMode: mode };
+
+      cancelKey.value = nextCancel;
+      if (conflict) showCancelReset();
 
       // Sync to Rust immediately
       await syncHotkeyConfigToRust(key, mode);
@@ -612,6 +656,7 @@ export const useSettingsStore = defineStore("settings", () => {
     mode: TriggerMode,
   ) {
     const customKey: CustomTriggerKey = { custom: { keycode } };
+    checkRecordingConflict(customKey, cancelKey.value.keycode);
     try {
       // Persist custom key independently (survives mode switching)
       const store = await load(STORE_NAME);
@@ -643,6 +688,7 @@ export const useSettingsStore = defineStore("settings", () => {
     domCode: string,
     mode: TriggerMode,
   ) {
+    checkRecordingConflict(comboKey, cancelKey.value.keycode);
     try {
       const store = await load(STORE_NAME);
       await store.set("customTriggerKey", comboKey);
@@ -1711,6 +1757,7 @@ export const useSettingsStore = defineStore("settings", () => {
         "smartDictionaryEnabled",
       );
 
+      cancelKey.value = await store.get<CancelKey>("hotkeyCancelKey") ?? DEFAULT_CANCEL_KEY;
       hotkeyConfig.value = {
         triggerKey: savedKey ?? getDefaultTriggerKey(),
         triggerMode: savedMode ?? "hold",
@@ -1858,6 +1905,8 @@ export const useSettingsStore = defineStore("settings", () => {
     refreshAllApiKeys,
     readApiKeyForRequest,
     hotkeyConfig,
+    cancelKey,
+    saveCancelKey,
     triggerMode,
     hasApiKey,
     aiPrompt,

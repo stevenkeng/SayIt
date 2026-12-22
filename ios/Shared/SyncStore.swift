@@ -46,13 +46,98 @@ extension SharedKeychain: SyncKeychain {}
 
     private let keychain: SyncKeychain
     private let directory: URL?
+    private let defaults: UserDefaults
+    let resources: Result<SyncPrompts, Error>
 
     init(keychain: SyncKeychain,
          container: URL? = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: RecordPreferences.group),
-         isMainApp: Bool = Bundle.main.bundleIdentifier == "tw.jackle.sayit") {
+         isMainApp: Bool = Bundle.main.bundleIdentifier == "tw.jackle.sayit",
+         defaults: UserDefaults = UserDefaults(suiteName: RecordPreferences.group)!,
+         resources: Result<SyncPrompts, Error> = SyncPrompts.bundled) {
+        self.defaults = defaults
+        self.resources = resources
         self.keychain = keychain
         directory = container?.appendingPathComponent("scan", isDirectory: true)
         if isMainApp { try? cleanup(keeping: local()?.version) }
+    }
+
+    // 一次寫入整組，掃碼換版與切換來源都不會重建這筆選擇。
+    var localChoice: (provider: EnhancementProvider, model: String)? {
+        get {
+            guard let pair = defaults.dictionary(forKey: "enhancementChoice") as? [String: String],
+                  let id = pair["provider"], let provider = EnhancementProvider(rawValue: id),
+                  let model = pair["model"] else { return nil }
+            return (provider, model)
+        }
+        nonmutating set {
+            defaults.set(newValue.map { ["provider": $0.provider.rawValue, "model": $0.model] }, forKey: "enhancementChoice")
+        }
+    }
+
+    private var localPrompt: [String: String] {
+        get { defaults.dictionary(forKey: "localPrompt") as? [String: String] ?? [:] }
+        nonmutating set { defaults.set(newValue, forKey: "localPrompt") }
+    }
+
+    var localPromptMode: String? { localPrompt["mode"] }
+
+    func selectPrompt(_ mode: String?) {
+        localPrompt["mode"] = mode
+    }
+
+    func beginCustomPrompt() throws -> String {
+        if let text = localPrompt["text"] {
+            selectPrompt("custom")
+            return text
+        }
+        if let item = try local(), item.usesScan, let text = try content(item).settings.customPrompt {
+            return text
+        }
+        return try effectiveSettings(expecting: source()).snapshot.systemPrompt
+    }
+
+    func canSavePrompt(_ text: String) -> Bool {
+        text.unicodeScalars.count <= 20_000 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && text != localPrompt["text"]
+    }
+
+    func saveCustomPrompt(_ text: String) {
+        localPrompt = ["mode": "custom", "text": text]
+    }
+
+    func effectiveSettings(expecting source: SyncSource) throws -> (snapshot: IosSnapshot, hasSync: Bool, canFollow: Bool) {
+        let synced = try IosSyncedSettings.snapshot { try read($0, expecting: source) }
+        let prompts = try resources.get()
+        var settings: IosSnapshot
+        if let synced {
+            settings = synced
+        } else {
+            // App 目前只有繁中介面，預設語系只用來選提示詞。
+            guard let prompt = prompts.content.autoByUiLocale["zh-TW"]?["minimal"] else { throw SyncError.invalidData }
+            settings = IosSnapshot(version: 1, whisperPrompt: "", whisperModel: "whisper-large-v3", language: nil,
+                transcriptLocale: "zh-TW", provider: .groq, model: "", systemPrompt: prompt,
+                wrapTranscript: true, threshold: 0, updatedAt: "")
+        }
+        let prompt = localPrompt
+        if let mode = prompt["mode"] {
+            let localized = settings.language == nil ? prompts.content.autoByUiLocale : prompts.content.byLocale
+            let custom = mode == "custom"
+            guard let text = custom ? prompt["text"] : localized[settings.transcriptLocale]?[mode] else { throw SyncError.invalidData }
+            settings.systemPrompt = text
+            settings.wrapTranscript = custom ? text.contains("<transcript>") : mode == "minimal"
+        }
+        let choice = localChoice
+        if let choice {
+            settings.provider = choice.provider
+            settings.model = choice.model
+        }
+        if settings.provider != .transcriptionOnly {
+            guard let models = prompts.catalog.llm[settings.provider.rawValue],
+                  let model = models.first(where: { $0.id == settings.model }) ?? models.first(where: \.isDefault)
+            else { throw SyncError.invalidData }
+            settings.model = model.id
+        }
+        return (settings, synced != nil, synced != nil && choice != nil)
     }
 
     private func local() throws -> Local? {
@@ -92,6 +177,17 @@ extension SharedKeychain: SyncKeychain {}
         guard var item = try local() else { throw SyncError.invalidData }
         item.usesScan = enabled
         try save(item)
+    }
+
+    /// 手機上手動存整理服務的金鑰，就是要拿來整理：存好就改用它。
+    /// 已經在用同一家（可能跟電腦同步來的）就不改寫，免得斷掉「跟電腦一致」；選了只轉錄也不改。
+    func saveKeyAndUse(_ value: String, for provider: EnhancementProvider, expecting source: SyncSource) throws {
+        // 先讀目前設定再寫金鑰：讀不到就整個失敗，不會只存了金鑰卻沒換服務（Groq 只管轉錄，不看整理設定）
+        let current = provider == .groq ? nil : try effectiveSettings(expecting: source).snapshot.provider
+        try setKey(value, for: provider)
+        guard let current, current != provider, current != .transcriptionOnly,
+              let model = try? resources.get().catalog.llm[provider.rawValue]?.first(where: \.isDefault)?.id else { return }
+        localChoice = (provider, model)
     }
 
     func setKey(_ value: String?, for provider: EnhancementProvider) throws {

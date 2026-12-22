@@ -65,7 +65,10 @@ test('授權失敗或離頁不啟動相機，失去相機立即中止，重試�
 
 test('同步提示、入口與成功後刷新', () => {
   assert.match(scanner, /if scanning \{\s*scanningView/);
-  assert.match(scanner, /if display\.total > 0 && !display\.verifying \{\s*ProgressView/);
+  assert.match(scanner, /if !display\.requiresPin && display\.total > 0 && !display\.verifying \{\s*ProgressView/);
+  assert.match(scanner, /if display\.enteringPin[^]*?retryLan\(pin: \$0\)/);
+  assert.match(scanner, /SecureField[^]*?keyboardType\(\.numberPad\)[^]*?prefix\(4\)[^]*?disabled\(pin.count != 4\)/);
+  assert.match(scanner, /if display\.legacyLan[^]*?此電腦版本未使用確認碼/);
   assert.match(scanner, /if let warning = display\.warning \{ Text\(warning\)/);
   assert.match(scanner, /if case \.saved = event \{ model\.refresh\(\)/);
   assert.match(scanner, /if onboarding \{ Button\("返回手動設定"/);
@@ -80,10 +83,10 @@ test('同步提示、入口與成功後刷新', () => {
 
 test('來源讀取失敗不顯示過期狀態，只轉錄不警告缺整理金鑰', () => {
   const model = read('App/AppModel.swift');
-  assert.match(model, /source = try store\.source\(\)\s*hasScan = try store\.hasScan\(\)\s*for provider in EnhancementProvider\.allCases[^]*?snapshot = try IosSyncedSettings\.snapshot[^]*?dictionary = try IosSyncedSettings\.dictionary[^]*?catch \{\s*source = nil/);
+  assert.match(model, /let current = try store\.source\(\)\s*source = current\s*hasScan = try store\.hasScan\(\)\s*for provider in EnhancementProvider\.allCases[^]*?settings = try [^\n]*effectiveSettings[^\n]*[^]*?dictionary = try IosSyncedSettings\.dictionary[^]*?catch \{\s*source = nil/);
   assert.match(model, /catch \{\s*source = nil\s*hasScan = false/);
   assert.match(model, /guard let source else [^\n]+\s*consent = try store\.read\(\.consent, expecting: source\)/);
-  assert.match(model, /hasScan = false\s*keyStatuses = \[:\]\s*snapshot = nil\s*dictionary = nil\s*syncProblems\.append\("無法讀取資料來源，請解鎖後重試。"\)/);
+  assert.match(model, /hasScan = false\s*keyStatuses = \[:\]\s*settings = nil\s*dictionary = nil\s*syncProblems\.append\("無法讀取資料來源，請解鎖後重試。"\)/);
   assert.ok(model.includes('if let source { syncProblems.append("無法讀取\\(source.title)的傳送同意：\\(error.localizedDescription)") }'));
   const settings = read('App/SettingsView.swift');
   assert.match(settings, /"掃碼（電腦）"\)\.tag\(true\)\.disabled\(!model\.hasScan\)/);
@@ -115,4 +118,35 @@ test('重送只取待送檔，首錄仍檢查環境，回答後清掉舊提問',
   assert.match(surface, /if case \.changeSource = prompt \{ proceed = "確認"/);
   assert.match(surface, /if case \.audio = prompt, !retrying \{ proceed = "同意並錄音"/);
   assert.match(surface, /retrying \? "拒絕並保留錄音" : "只轉文字、不整理"/);
+});
+
+test('掃描後與減少動態效果時，電腦側欄以四位數取代兩條示意線', () => {
+  assert.match(scanner, /if step == 2 && t >= 0\.65 \{\s*label\("4826", 62, 60, 14, ink\)\s*\} else \{\s*box\(42, 53/);
+  const still = Number(scanner.match(/SyncFrame\(t: ([\d.]+)\).scene\(reduced: true\)/)[1]);
+  assert.ok(still >= 0.65 && still < 0.82);
+});
+
+test('整理方式只在啟用整理時出現，草稿跨頁保留，儲存鈕與提示在編輯框外', () => {
+  const view = read('App/SettingsView.swift');
+  assert.match(view, /if settings.snapshot.provider != \.transcriptionOnly \{\s*Label\("整理方式"/);
+  assert.match(view, /settings\?\.hasSync == true \? nil : "minimal"/);
+  assert.match(view, /if settings.hasSync \{\s*promptRow\(nil, "跟電腦一致", "使用電腦上的整理設定"\)/);
+  assert.match(view, /localPromptMode \?\? .*hasSync/);
+  assert.match(view, /if mode == "custom" \{\s*do \{\s*if draft == nil \{ draft = try model.store.beginCustomPrompt\(\) \}\s*editingPrompt = true/);
+  assert.match(view, /無法讀取整理指示，請再試一次。/);
+  assert.match(view, /model.store.selectPrompt\(mode\)\s*draft = nil\s*\}\s*model.refresh\(\)/);
+  assert.match(view, /AppRow\(title: title, subtitle: subtitle, icon: selected == mode \? "checkmark.circle.fill" : "circle"\)/);
+  for (const option of ['"minimal", "精簡整理", "去贅字、修錯字、補標點，保留原本語氣與語序"',
+    '"active", "積極整理", "整理得更通順有條理，適合長段口述與草稿"', '"custom", "自訂指示", "照你自己寫的系統指示整理"']) {
+    assert.ok(view.includes(`promptRow(${option})`));
+  }
+  assert.match(view, /sheet\(isPresented: \$editingPrompt, onDismiss: \{[^}]*if dropsDraft \{ draft = nil \}\s*if savedPrompt \{ model.message = "已儲存自訂整理指示" \}\s*dropsDraft = false\s*savedPrompt = false/);
+  assert.match(view, /if let text = Binding\(\$draft\)/);
+  assert.match(view, /unicodeScalars.count > 20_000 \{\s*Text\("自訂指示超過 20,000 字元，請縮短後再儲存。"/);
+  assert.match(view, /Button\("儲存自訂指示"\) \{\s*model.store.saveCustomPrompt\(text.wrappedValue\)\s*savedPrompt = true\s*dropsDraft = true\s*editingPrompt = false\s*model.refresh\(\)/);
+  assert.match(view, /Button\("取消"\) \{\s*dropsDraft = true\s*editingPrompt = false/);
+  assert.match(view, /@SceneStorage\("promptDraft"\)/);
+  assert.match(view, /TextEditor\(text: text\)/);
+  assert.match(view, /disabled\(!model.store.canSavePrompt\(text.wrappedValue\)\)/);
+  assert.match(read('App/OnboardingView.swift'), /model.settings.map \{[^]*?hasSync \? "已帶入.*: "使用內建指示"\s*\} \?\? "尚未收到設定"/);
 });

@@ -14,8 +14,10 @@ import tw.jackle.sayit.core.storage.AppPreferences
 import tw.jackle.sayit.core.storage.MergedVocabulary
 import tw.jackle.sayit.core.storage.VocabularyStore
 import tw.jackle.sayit.core.text.EnhancementProvider
+import tw.jackle.sayit.core.text.ModelCatalog
 import tw.jackle.sayit.core.text.PromptPreset
 import tw.jackle.sayit.core.text.TranscriptLanguage
+import tw.jackle.sayit.ui.canSavePrompt
 import java.io.File
 import java.security.MessageDigest
 
@@ -29,6 +31,132 @@ class SyncAlignmentTest {
     private val empty = MergedVocabulary(emptyList(), emptyList())
 
     private fun fixture(file: String) = javaClass.getResource("/sync-alignment/$file.json")!!.readBytes()
+
+    @Test fun catalogMatchesDesktopIncludingNamesAndDefaults() {
+        val llm = JSONObject(File("../../tests/fixtures/sync-ios/models.json").readText()).getJSONObject("llm")
+        assertEquals(EnhancementProvider.entries.map { it.id }.toSet(), llm.keyNames())
+        for (provider in EnhancementProvider.entries) {
+            val rows = llm.getJSONArray(provider.id)
+            val models = ModelCatalog.modelsFor(provider)
+            assertEquals(rows.length(), models.size)
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                val item = models.single { it.id == row.getString("id") }
+                assertEquals(row.getString("displayName"), item.displayName)
+                assertEquals(row.getBoolean("isDefault"), item.isDefault)
+            }
+        }
+    }
+
+    @Test fun phonePromptRequests() = runTest {
+        suspend fun checkRequest(system: String, wrapped: Boolean) {
+            var sent: JSONObject? = null
+            client.process("原文", prompts.config(prefs, prefs.transcriptLanguage, empty), true, true, "test",
+                executor = { sent = JSONObject(it.bodyJson); 503 to "" })
+            val messages = sent!!.getJSONArray("messages")
+            assertEquals(system, messages.getJSONObject(0).getString("content"))
+            assertEquals(if (wrapped) "<transcript>\n原文\n</transcript>" else "原文", messages.getJSONObject(1).getString("content"))
+        }
+        val data = JSONObject(fixture("prompts").decodeToString()).getJSONObject("content")
+        val auto = data.getJSONObject("autoByUiLocale").getJSONObject("zh-TW")
+        assertFalse(prefs.hasSyncedPrompt)
+        assertEquals(PromptPreset.MINIMAL, prefs.selectedPrompt)
+        val minimal = prompts.beginCustomPrompt(prefs)
+        assertEquals(auto.getString("minimal"), minimal)
+        checkRequest(minimal, true)
+        prefs.selectedPrompt = PromptPreset.ACTIVE
+        assertEquals(auto.getString("active"), prompts.beginCustomPrompt(prefs))
+        checkRequest(auto.getString("active"), false)
+        prefs.saveCustomPrompt(minimal + "保留語氣")
+        checkRequest(minimal + "保留語氣", true)
+        prefs.saveCustomPrompt("自己寫")
+        checkRequest("自己寫", false)
+        prefs.transcriptLanguage = TranscriptLanguage.JA
+        prefs.selectedPrompt = PromptPreset.MINIMAL
+        checkRequest(data.getJSONObject("byLocale").getJSONObject("ja").getString("minimal"), true)
+    }
+
+    @Test fun promptSaveLimits() {
+        val limit = "😀".repeat(20_000)
+        assertFalse(canSavePrompt(" \n\t", null))
+        assertTrue(canSavePrompt(limit, null))
+        assertFalse(canSavePrompt(limit + "\u0301", null))
+        val seed = prompts.beginCustomPrompt(prefs)
+        assertTrue(canSavePrompt(seed, null))
+        assertFalse(canSavePrompt(seed, seed))
+        assertTrue(canSavePrompt(seed + "改", seed))
+    }
+
+    @Test fun promptMigrationAndSync() {
+        fun sync(p: AppPreferences, mode: String) {
+            p.saveSyncedSettings(SyncBundle.parse("""{"v":2,"keys":{"groq":"test"},
+                "settings":{"uiLocale":"en","promptMode":"$mode","customPrompt":"電腦 <transcript>"}}""").settings!!)
+        }
+        for (blank in listOf("", "  \n")) {
+            val old = AppPreferences(MemoryPreferences("prompt_preset" to "custom", "custom_prompt" to blank).prefs)
+            assertEquals(PromptPreset.MINIMAL, old.promptPreset)
+            assertNull(old.localCustomPrompt)
+        }
+        val textOnly = MemoryPreferences("custom_prompt" to "另存")
+        val migrated = AppPreferences(textOnly.prefs)
+        assertEquals("另存", migrated.localCustomPrompt)
+        assertFalse("local_prompt_preset" in textOnly.values)
+        assertFalse("custom_prompt" in textOnly.values)
+        val partial = MemoryPreferences("local_prompt_preset" to "active", "custom_prompt" to "另存")
+        assertEquals(PromptPreset.ACTIVE, AppPreferences(partial.prefs).selectedPrompt)
+        val before = textOnly.edits
+        AppPreferences(textOnly.prefs)
+        assertEquals(before, textOnly.edits)
+        val memory = MemoryPreferences("prompt_preset" to "custom", "custom_prompt" to "手機")
+        val old = AppPreferences(memory.prefs)
+        assertFalse(old.hasSyncedPrompt)
+        assertFalse("custom_prompt" in memory.values)
+        assertEquals(PromptPreset.CUSTOM, old.selectedPrompt)
+        assertEquals("手機", old.customPrompt)
+        old.selectedPrompt = PromptPreset.ACTIVE
+        sync(old, "minimal")
+        assertEquals(PromptPreset.ACTIVE, old.promptPreset)
+        assertEquals("手機", prompts.beginCustomPrompt(old))
+        assertEquals(PromptPreset.CUSTOM, old.selectedPrompt)
+        val active = AppPreferences(MemoryPreferences("prompt_preset" to "active").prefs)
+        assertEquals(PromptPreset.ACTIVE, active.selectedPrompt)
+        sync(prefs, "minimal")
+        assertTrue(prefs.hasSyncedPrompt)
+        assertNull(prefs.selectedPrompt)
+        assertEquals("電腦 <transcript>", prompts.beginCustomPrompt(prefs))
+        assertNull(prefs.selectedPrompt)
+        prefs.saveCustomPrompt("本機")
+        assertEquals(PromptPreset.CUSTOM, prefs.selectedPrompt)
+        sync(prefs, "custom")
+        assertEquals("本機", prompts.config(prefs, TranscriptLanguage.AUTO, empty).systemPrompt("原文"))
+        prefs.selectedPrompt = null
+        assertNull(prefs.selectedPrompt)
+        val config = prompts.config(prefs, TranscriptLanguage.AUTO, empty)
+        assertFalse(config.wrapTranscript)
+        assertEquals("電腦 <transcript>", config.systemPrompt("原文"))
+        assertEquals("本機", prompts.beginCustomPrompt(prefs))
+        assertEquals("本機", prefs.customPrompt)
+        val synced = AppPreferences(MemoryPreferences("ui_locale" to "en", "prompt_preset" to "custom", "custom_prompt" to "舊").prefs)
+        assertNull(synced.localCustomPrompt)
+        assertNull(synced.selectedPrompt)
+        assertEquals("舊", synced.customPrompt)
+    }
+
+    @Test fun phoneOnlyUsesSelectedModelInRequest() = runTest {
+        for (model in listOf("qwen/qwen3.8-27b", "gpt-5.6-luna")) {
+            if (model == "gpt-5.6-luna") {
+                prefs.enhancementProvider = EnhancementProvider.OPENAI
+                prefs.enhancementModel = model
+            }
+            var sent: String? = null
+            client.process("測試", prompts.config(prefs, prefs.transcriptLanguage, empty), true, true, "test",
+                executor = { request ->
+                    sent = JSONObject(request.bodyJson).getString("model")
+                    503 to ""
+                })
+            assertEquals(model, sent)
+        }
+    }
 
     @Test fun copiesMatchDesktopDbe60d9() {
         fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -127,7 +255,8 @@ class SyncAlignmentTest {
     @Test fun onlyMinimalStripsTagsAndEmptyCustomUsesUiLanguage() = runTest {
         val tagged = "<transcript>開會</transcript>"
         for (mode in PromptPreset.entries) {
-            prefs.promptPreset = mode
+            prefs.saveSyncedSettings(SyncBundle.parse("""{"v":2,"keys":{"groq":"test"},
+                "settings":{"promptMode":"${mode.id}"}}""").settings!!)
             val config = prompts.config(prefs, TranscriptLanguage.EN, empty)
             if (mode == PromptPreset.CUSTOM) {
                 val tw = JSONObject(fixture("prompts").decodeToString()).getJSONObject("content")

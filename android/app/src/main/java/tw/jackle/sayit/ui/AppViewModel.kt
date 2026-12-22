@@ -1,5 +1,7 @@
 package tw.jackle.sayit.ui
 
+import android.content.ComponentName
+import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -10,6 +12,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tw.jackle.sayit.SayItApplication
+import tw.jackle.sayit.core.api.EnhancementPrompts
 import tw.jackle.sayit.core.api.INVALID_KEY_MESSAGE
 import tw.jackle.sayit.core.api.KeyValidationResult
 import tw.jackle.sayit.core.storage.AppPreferences
@@ -33,16 +36,22 @@ data class AppUiState(
     val hapticFeedback: Boolean = true,
     val keyboardEnabled: Boolean = false,
     val keyboardSelected: Boolean = false,
+    val floatingConsent: Boolean = false,
+    val floatingEnabled: Boolean = false,
+    val floatingIntroSeen: Boolean = false,
+    val floatingShortcut: Boolean = false,
     val hasMicPermission: Boolean = false,
     val keyStatuses: Map<EnhancementProvider, String> = emptyMap(),
     val whisperModel: WhisperModel = WhisperModel.LARGE_V3,
     val transcriptLanguage: TranscriptLanguage = TranscriptLanguage.AUTO,
     val forceTraditionalChinese: Boolean = true,
     val enhancementEnabled: Boolean = true,
+    val canFollowComputer: Boolean = false,
     val enhancementProvider: EnhancementProvider = EnhancementProvider.GROQ,
     val enhancementModel: String = ModelCatalog.defaultModelFor(EnhancementProvider.GROQ).id,
-    val promptPreset: PromptPreset = PromptPreset.MINIMAL,
-    val customPrompt: String = "",
+    val selectedPrompt: PromptPreset? = PromptPreset.MINIMAL,
+    val hasSyncedPrompt: Boolean = false,
+    val localCustomPrompt: String? = null,
     val shortTextThreshold: Int = 10,
     val shortTextEnabled: Boolean = false,
     val shortTextClamped: Boolean = false,
@@ -57,6 +66,10 @@ data class AppUiState(
     val lastVoiceInsertionId: String? = null,
     val message: String? = null,
 )
+
+/** 浮動麥克風需要 Android 13 以上；還沒開、也還沒看過推薦時才推薦。 */
+val AppUiState.shouldSuggestFloating: Boolean
+    get() = android.os.Build.VERSION.SDK_INT >= 33 && !floatingEnabled && !floatingIntroSeen
 
 internal fun AppUiState.withShortText(prefs: AppPreferences) = copy(
     shortTextThreshold = prefs.shortTextThreshold,
@@ -90,6 +103,11 @@ class AppController(private val app: SayItApplication) {
                 hapticFeedback = prefs.hapticFeedback,
                 keyboardEnabled = ImeEnvironmentHelper.isKeyboardEnabled(app),
                 keyboardSelected = ImeEnvironmentHelper.isKeyboardSelected(app),
+                floatingConsent = prefs.floatingMicConsent,
+                floatingIntroSeen = prefs.floatingIntroSeen,
+                floatingEnabled = prefs.floatingMicConsent &&
+                    secureListHasFloatingMic(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+                floatingShortcut = secureListHasFloatingMic("accessibility_button_targets"),
                 hasMicPermission = ImeEnvironmentHelper.hasMicrophonePermission(app),
                 keyStatuses = keyStatuses,
                 whisperModel = prefs.whisperModel,
@@ -97,9 +115,11 @@ class AppController(private val app: SayItApplication) {
                 forceTraditionalChinese = prefs.forceTraditionalChinese,
                 enhancementEnabled = prefs.enhancementEnabled,
                 enhancementProvider = provider,
+                canFollowComputer = prefs.canFollowComputer,
                 enhancementModel = prefs.enhancementModel,
-                promptPreset = prefs.promptPreset,
-                customPrompt = prefs.customPrompt,
+                selectedPrompt = prefs.selectedPrompt,
+                hasSyncedPrompt = prefs.hasSyncedPrompt,
+                localCustomPrompt = prefs.localCustomPrompt,
                 groqAudioConsent = prefs.groqAudioConsent,
                 enhancementConsent = prefs.enhancementConsentFor(provider),
                 hasAnyEnhancementConsent = prefs.hasAnyEnhancementConsent(),
@@ -129,6 +149,11 @@ class AppController(private val app: SayItApplication) {
     fun completeOnboarding() {
         app.preferences.onboardingCompleted = true
         refresh()
+    }
+
+    fun dismissFloatingIntro() {
+        app.preferences.floatingIntroSeen = true
+        _state.update { it.copy(floatingIntroSeen = true) }
     }
 
     fun clearMessage() {
@@ -182,16 +207,18 @@ class AppController(private val app: SayItApplication) {
         refresh = ::refresh,
     )
 
-    fun saveApiKey(provider: EnhancementProvider, rawKey: String) {
+    fun saveApiKey(provider: EnhancementProvider, rawKey: String): Boolean {
         try {
             app.vault.saveKey(provider, rawKey)
             refresh()
             showMessage("已加密儲存 ${provider.displayName} 金鑰")
+            return true
         } catch (_: IllegalArgumentException) {
             showMessage(INVALID_KEY_MESSAGE)
         } catch (_: Exception) {
             showMessage("加密儲存失敗")
         }
+        return false
     }
 
     fun deleteApiKey(provider: EnhancementProvider) {
@@ -224,7 +251,11 @@ class AppController(private val app: SayItApplication) {
 
     fun setEnhancementProvider(provider: EnhancementProvider) {
         app.preferences.enhancementProvider = provider
-        app.preferences.enhancementModel = ModelCatalog.defaultModelFor(provider).id
+        refresh()
+    }
+
+    fun followComputer() {
+        app.preferences.followComputer()
         refresh()
     }
 
@@ -233,13 +264,25 @@ class AppController(private val app: SayItApplication) {
         refresh()
     }
 
-    fun setPromptPreset(preset: PromptPreset) {
-        app.preferences.promptPreset = preset
+    // 返回設定總覽去掃碼時，轉錄頁會離開導覽堆疊。
+    var promptDraft: String? = null
+    private val prompts = EnhancementPrompts {
+        app.assets.open("prompts.json").bufferedReader().use { it.readText() }
+    }
+
+    fun beginCustomPrompt(): String {
+        return promptDraft ?: prompts.beginCustomPrompt(app.preferences).also { refresh() }
+    }
+
+    fun setPromptPreset(preset: PromptPreset?) {
+        promptDraft = null
+        app.preferences.selectedPrompt = preset
         refresh()
     }
 
     fun setCustomPrompt(text: String) {
-        app.preferences.customPrompt = text
+        promptDraft = null
+        app.preferences.saveCustomPrompt(text)
         refresh()
     }
 
@@ -250,8 +293,36 @@ class AppController(private val app: SayItApplication) {
 
     // ── Privacy & Records ──────────────────────────────────
 
+    private fun secureListHasFloatingMic(key: String) =
+        // 捷徑清單不是公開設定，讀不到就當沒開。
+        runCatching { Settings.Secure.getString(app.contentResolver, key) }.getOrNull().orEmpty().split(':').any {
+            ComponentName.unflattenFromString(it) == ComponentName(app, "tw.jackle.sayit.floating.FloatingMicService")
+        }
+
+    /** 系統服務本來就開著時，同意後就能用，不必再去系統設定。 */
+    fun agreeToFloating(): Boolean {
+        setFloatingConsent(true)
+        app.floating.returnAfterEnabling = !state.value.floatingEnabled
+        return app.floating.returnAfterEnabling
+    }
+
+    fun setFloatingConsent(agreed: Boolean) {
+        app.preferences.floatingMicConsent = agreed
+        // 撤回同意就清掉記下的輸入框狀態；重新同意後，要等下一次點輸入框才出現按鈕
+        if (!agreed) app.floating.input.change(0, -1, -1)
+        app.floating.returnAfterEnabling = false
+        app.floating.refresh?.invoke()
+        refresh()
+    }
+
+    fun useTranscriptionOnly() {
+        app.preferences.setEnhancementConsent(app.preferences.enhancementProvider, false)
+        refresh()
+    }
+
     fun setGroqAudioConsent(agreed: Boolean) {
         app.preferences.groqAudioConsent = agreed
+        if (!agreed) app.floating.hide(disabled = true)
         refresh()
     }
 
@@ -289,7 +360,7 @@ class AppController(private val app: SayItApplication) {
 
     fun deleteAllRecords() {
         scope.launch {
-            withContext(Dispatchers.IO) { app.recordStore.deleteAll() }
+            app.floating.deleteAll()
             reloadDataAsync()
             showMessage("已刪除全部本機記錄")
         }

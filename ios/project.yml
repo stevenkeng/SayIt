@@ -21,6 +21,8 @@ targets:
         includes: ["**/*.swift"]
       - path: ../tests/fixtures/sync-alignment/prompts.json
         buildPhase: resources
+      - path: ../tests/fixtures/sync-ios/models.json
+        buildPhase: resources
       - path: Keyboard/KeyboardSurface.swift
       - path: Keyboard/Assets.xcassets
     settings:
@@ -38,8 +40,10 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleShortVersionString: "1.0.4"
-        CFBundleVersion: "5"
+        CFBundleShortVersionString: "1.1.0"
+        CFBundleVersion: "6"
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [sayit]
         ITSAppUsesNonExemptEncryption: false
         SayItKeychainAccessGroup: $(AppIdentifierPrefix)tw.jackle.sayit.shared
         CFBundleDisplayName: SayIt
@@ -69,6 +73,10 @@ targets:
         includes: ["**/*.swift", "**/*.xcassets", "**/*.xcprivacy"]
       - path: Shared
         includes: ["**/*.swift"]
+      - path: ../tests/fixtures/sync-alignment/prompts.json
+        buildPhase: resources
+      - path: ../tests/fixtures/sync-ios/models.json
+        buildPhase: resources
       - path: Generated/OpenCC
         buildPhase: resources
     settings:
@@ -84,8 +92,8 @@ targets:
     info:
       path: Keyboard/Info.plist
       properties:
-        CFBundleShortVersionString: "1.0.4"
-        CFBundleVersion: "5"
+        CFBundleShortVersionString: "1.1.0"
+        CFBundleVersion: "6"
         SayItKeychainAccessGroup: $(AppIdentifierPrefix)tw.jackle.sayit.shared
         CFBundleDisplayName: SayIt
         NSMicrophoneUsageDescription: SayIt 需要麥克風來把你說的話轉成文字。

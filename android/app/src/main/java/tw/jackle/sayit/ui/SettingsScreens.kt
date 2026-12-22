@@ -1,6 +1,9 @@
 package tw.jackle.sayit.ui
 
 import android.Manifest
+import android.content.ComponentName
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -29,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Laptop
@@ -63,6 +68,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,8 +77,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import tw.jackle.sayit.BuildConfig
+import tw.jackle.sayit.R
 import tw.jackle.sayit.core.api.KeyValidationResult
 import tw.jackle.sayit.core.storage.AppearanceMode
+import tw.jackle.sayit.core.storage.EnvironmentIssue
 import tw.jackle.sayit.core.storage.ImeEnvironmentHelper
 import tw.jackle.sayit.core.storage.RecordRetention
 import tw.jackle.sayit.core.text.EnhancementProvider
@@ -80,6 +88,7 @@ import tw.jackle.sayit.core.text.ModelCatalog
 import tw.jackle.sayit.core.text.PromptPreset
 import tw.jackle.sayit.core.text.TranscriptLanguage
 import tw.jackle.sayit.core.text.WhisperModel
+import tw.jackle.sayit.floating.FloatingMicService
 import tw.jackle.sayit.ui.theme.AppFieldShape
 import tw.jackle.sayit.ui.theme.AppPanel
 import tw.jackle.sayit.ui.theme.AppPrimaryButton
@@ -143,6 +152,14 @@ private fun SectionHeader(title: String) {
         modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
     )
 }
+
+internal fun AppUiState.transcriptionKeyStatuses(rejected: Boolean) =
+    if (rejected && keyStatuses[EnhancementProvider.GROQ] == "已設定") {
+        keyStatuses + (EnhancementProvider.GROQ to "目前金鑰驗證失敗，請更換")
+    } else keyStatuses
+
+internal val Map<EnhancementProvider, String>.serviceHints: List<String?>
+    get() = EnhancementProvider.entries.map { if (this[it] == "已設定") null else "先設定金鑰" }
 
 internal val AppUiState.enhancementWarning: String?
     get() {
@@ -268,6 +285,11 @@ internal fun SettingsOverviewScreen(
     }
 }
 
+private val String.promptTooLong: Boolean get() = codePointCount(0, length) > 20_000
+
+internal fun canSavePrompt(text: String, saved: String?) =
+    text.isNotBlank() && text != saved && !text.promptTooLong
+
 @Composable
 fun TranscriptionSettingsScreen(
     groqRejected: Boolean,
@@ -278,17 +300,20 @@ fun TranscriptionSettingsScreen(
     val c = LocalSayItColors.current
     val scope = rememberCoroutineScope()
 
-    var selectedKeyProvider by remember { mutableStateOf(EnhancementProvider.GROQ) }
+    val keyFocus = remember { FocusRequester() }
+    var focusKey by remember { mutableStateOf(false) }
     var rejected by rememberSaveable { mutableStateOf(groqRejected) }
-    val statuses = if (rejected && state.keyStatuses[EnhancementProvider.GROQ] == "已設定") {
-        state.keyStatuses + (EnhancementProvider.GROQ to "目前金鑰驗證失敗，請更換")
-    } else state.keyStatuses
+    val statuses = state.transcriptionKeyStatuses(rejected)
+    // 金鑰格先顯示正在用的整理服務；Groq 金鑰沒設或被拒時先顯示 Groq，轉錄要用到它
+    var selectedKeyProvider by remember {
+        mutableStateOf(if (statuses[EnhancementProvider.GROQ] == "已設定") state.enhancementProvider else EnhancementProvider.GROQ)
+    }
     val hasKey = state.keyStatuses[selectedKeyProvider] == "已設定"
     var replacing by remember(selectedKeyProvider) { mutableStateOf(false) }
     var keyInput by remember(selectedKeyProvider) { mutableStateOf("") }
     var validating by remember { mutableStateOf(false) }
     var confirmDeleteKey by remember { mutableStateOf(false) }
-    var customPromptDraft by remember(state.customPrompt) { mutableStateOf(state.customPrompt) }
+    var customPromptDraft by rememberSaveable { mutableStateOf<String?>(null) }
 
     SettingsPageShell(title = "轉錄與整理", onBack = onBack) {
         SectionHeader("API 金鑰（AndroidKeyStore 加密儲存）")
@@ -328,8 +353,12 @@ fun TranscriptionSettingsScreen(
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(keyFocus),
                 )
+                if (focusKey) LaunchedEffect(selectedKeyProvider) {
+                    keyFocus.requestFocus()
+                    focusKey = false
+                }
                 AppPrimaryButton(
                     title = if (validating) "驗證中…" else if (selectedKeyProvider == EnhancementProvider.GROQ) "驗證並儲存 Groq 金鑰" else "儲存 ${selectedKeyProvider.displayName} 金鑰",
                     enabled = !validating && keyInput.trim().isNotEmpty(),
@@ -356,9 +385,13 @@ fun TranscriptionSettingsScreen(
                             }
                         }
                     } else {
-                        controller.saveApiKey(selectedKeyProvider, keyInput)
-                        keyInput = ""
-                        replacing = false
+                        // 手機上手動存整理服務的金鑰，就是要拿來整理：存成功就改用它
+                        if (controller.saveApiKey(selectedKeyProvider, keyInput)) {
+                            // 已經在用同一家（可能是跟電腦同步來的）就不改寫，免得斷掉「跟電腦一致」
+                            if (state.enhancementProvider != selectedKeyProvider) controller.setEnhancementProvider(selectedKeyProvider)
+                            keyInput = ""
+                            replacing = false
+                        }
                     }
                 }
                 if (selectedKeyProvider == EnhancementProvider.GROQ) GroqLinks()
@@ -418,55 +451,39 @@ fun TranscriptionSettingsScreen(
                 },
             )
             if (state.enhancementEnabled) {
+                val hints = statuses.serviceHints
                 HorizontalDivider(Modifier.padding(start = 16.dp), color = c.line)
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("整理服務商", color = c.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     AppSegments(
+                        subtitles = hints,
                         titles = listOf("Groq", "OpenAI", "Claude", "Gemini"),
                         selectedIndex = EnhancementProvider.entries.indexOf(state.enhancementProvider),
-                        onSelect = { controller.setEnhancementProvider(EnhancementProvider.entries[it]) },
+                        onSelect = { index ->
+                            val service = EnhancementProvider.entries[index]
+                            if (hints[index] == null) {
+                                controller.setEnhancementProvider(service)
+                            } else if (!validating) {
+                                selectedKeyProvider = service
+                                focusKey = true
+                            }
+                        },
                     )
                 }
+                if (state.canFollowComputer) {
+                    TextButton(onClick = controller::followComputer) { Text("跟電腦一致") }
+                }
+                val selectable = hints[state.enhancementProvider.ordinal] == null
                 ModelCatalog.modelsFor(state.enhancementProvider).forEach { spec ->
                     HorizontalDivider(Modifier.padding(start = 16.dp), color = c.line)
                     AppRow(
                         title = spec.displayName,
                         subtitle = "${spec.id} · ${spec.note}",
-                        onClick = { controller.setEnhancementModel(spec.id) },
+                        onClick = if (selectable) ({ controller.setEnhancementModel(spec.id) }) else null,
                         trailing = {
-                            RadioButton(selected = state.enhancementModel == spec.id, onClick = { controller.setEnhancementModel(spec.id) })
+                            RadioButton(enabled = selectable, selected = state.enhancementModel == spec.id, onClick = { controller.setEnhancementModel(spec.id) })
                         },
                     )
-                }
-                HorizontalDivider(Modifier.padding(start = 16.dp), color = c.line)
-                PromptPreset.entries.forEachIndexed { idx, preset ->
-                    if (idx > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = c.line)
-                    AppRow(
-                        title = preset.displayName,
-                        subtitle = preset.subtitle,
-                        onClick = { controller.setPromptPreset(preset) },
-                        trailing = {
-                            RadioButton(selected = state.promptPreset == preset, onClick = { controller.setPromptPreset(preset) })
-                        },
-                    )
-                }
-                if (state.promptPreset == PromptPreset.CUSTOM) {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        OutlinedTextField(
-                            shape = AppFieldShape,
-                            colors = appFieldColors(),
-                            value = customPromptDraft,
-                            onValueChange = { customPromptDraft = it },
-                            label = { Text("自訂整理指示（System Prompt）") },
-                            minLines = 4,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        TextButton(onClick = {
-                            controller.setCustomPrompt(customPromptDraft)
-                            controller.showMessage("已儲存自訂整理指示")
-                        }) { Text("儲存自訂指示") }
-                    }
                 }
                 HorizontalDivider(Modifier.padding(start = 16.dp), color = c.line)
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -508,6 +525,62 @@ fun TranscriptionSettingsScreen(
                 }
             }
         }
+        if (state.enhancementEnabled) {
+            SectionHeader("整理方式")
+            AppPanel {
+                val options = if (state.hasSyncedPrompt) listOf(null) + PromptPreset.entries else PromptPreset.entries
+                options.forEachIndexed { index, preset ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = c.line)
+                    AppRow(
+                        title = preset?.displayName ?: "跟電腦一致",
+                        subtitle = preset?.subtitle ?: "使用電腦上的整理設定",
+                        onClick = {
+                            if (preset == PromptPreset.CUSTOM) customPromptDraft = controller.beginCustomPrompt()
+                            else controller.setPromptPreset(preset)
+                        },
+                        trailing = { RadioButton(selected = state.selectedPrompt == preset, onClick = null) },
+                    )
+                }
+            }
+        }
+    }
+
+    customPromptDraft?.let { draft ->
+        AlertDialog(
+            onDismissRequest = { customPromptDraft = null },
+            containerColor = c.card,
+            title = { Text("自訂指示", color = c.ink) },
+            text = {
+                OutlinedTextField(
+                    shape = AppFieldShape,
+                    colors = appFieldColors(),
+                    value = draft,
+                    onValueChange = {
+                        customPromptDraft = it
+                        controller.promptDraft = it
+                    },
+                    minLines = 8,
+                    maxLines = 12,
+                    modifier = Modifier.fillMaxWidth(),
+                    supportingText = {
+                        if (draft.promptTooLong) Text("自訂指示超過 20,000 字元，請縮短後再儲存。", color = c.warning)
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = canSavePrompt(draft, state.localCustomPrompt), onClick = {
+                    controller.setCustomPrompt(draft)
+                    customPromptDraft = null
+                    controller.showMessage("已儲存自訂整理指示")
+                }) { Text("儲存自訂指示") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    controller.promptDraft = null
+                    customPromptDraft = null
+                }) { Text("取消", color = c.secondary) }
+            },
+        )
     }
 
     if (confirmDeleteKey) {
@@ -530,10 +603,152 @@ fun TranscriptionSettingsScreen(
 }
 
 @Composable
+fun FloatingMicScreen(
+    state: AppUiState,
+    controller: AppController,
+    onOpenKey: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val c = LocalSayItColors.current
+    val context = LocalContext.current
+    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        controller.refresh()
+        if (!granted) {
+            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.fromParts("package", context.packageName, null)))
+        }
+    }
+    // 原生 Android 會捲到 SayIt 那一列並標色；不認得這個參數的手機照常開啟設定頁。
+    val openSystemPage = {
+        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(":settings:fragment_args_key",
+            ComponentName(context, FloatingMicService::class.java).flattenToString()))
+    }
+    SettingsPageShell(title = "浮動麥克風", onBack = onBack) {
+        if (!state.floatingEnabled) {
+            Text("用原本的鍵盤也能說話。只要設定一次。", color = c.secondary, fontSize = 15.sp, lineHeight = 22.sp)
+            SectionHeader("等一下在系統設定這樣按")
+            AppPanel(Modifier.padding(bottom = 14.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    // 各家系統設定長得不一樣，只靠服務名稱和「最上面的開關」認路。
+                    FloatingStep(1, "找到「SayIt 浮動麥克風」，點進去",
+                        "沒看到的話，滑到最下面，先點「下載的應用程式」或「已安裝的應用程式」")
+                    FloatingStep(2, "打開最上面的開關，再按「允許」", "系統會警告「完全控制」，這是 Android 的固定文字。開好會自動回到這裡")
+                    Column(
+                        Modifier.fillMaxWidth().background(c.secondaryBackground, RoundedCornerShape(14.dp)),
+                    ) {
+                        FloatingSwitch("使用「SayIt 浮動麥克風」", "打開這個", true)
+                        HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = c.line)
+                        FloatingSwitch("捷徑", "不用開", false)
+                    }
+                }
+            }
+            Text(
+                "「無障礙」權限只用來知道鍵盤、輸入框和游標在哪裡、是不是密碼欄，並把你說的話寫進去。你按「復原」時，刪掉剛寫的那段；按「SayIt 鍵盤」時，啟用並切到它。不讀取也不保存畫面內容。",
+                color = c.secondary, fontSize = 14.sp, lineHeight = 21.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            AppPrimaryButton(if (state.floatingConsent) "前往開啟無障礙服務" else "同意並前往開啟") {
+                if (controller.agreeToFloating()) openSystemPage()
+            }
+            Text(
+                "按下「言」按鈕才會錄音。錄音和詞庫會送到 Groq 轉成文字；使用整理功能時，文字會送到你選的服務。",
+                color = c.secondary, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 10.dp),
+            )
+        } else {
+            AppPanel { AppRow("已開啟", "用其他鍵盤時，「言」按鈕會出現在旁邊", Icons.Rounded.CheckCircle) }
+        }
+        val keyStatus = state.keyStatuses[EnhancementProvider.GROQ]
+        val provider = state.enhancementProvider
+        val asksEnhancement = state.enhancementEnabled && state.enhancementConsent == null &&
+            state.keyStatuses[provider] == "已設定"
+        val ready = state.hasMicPermission && keyStatus == "已設定" && state.groqAudioConsent && !asksEnhancement
+        if (!ready) SectionHeader("還差這些才能使用")
+        if (!ready) AppPanel {
+            if (!state.hasMicPermission) {
+                AppRow(EnvironmentIssue.MICROPHONE_DENIED.title, "點此允許錄音", chevron = true,
+                    onClick = { mic.launch(Manifest.permission.RECORD_AUDIO) })
+            }
+            if (keyStatus != "已設定") {
+                val issue = if (keyStatus == "讀取失敗") EnvironmentIssue.KEY_READ_FAILED else EnvironmentIssue.KEY_MISSING
+                AppRow(issue.title, "前往設定金鑰", chevron = true, onClick = onOpenKey)
+            }
+            if (!state.groqAudioConsent) {
+                AppRow("尚未同意傳送錄音", "將錄音與詞庫送到 Groq 轉成文字", trailing = {
+                    TextButton(onClick = { controller.setGroqAudioConsent(true) }) { Text("同意") }
+                })
+            }
+            if (asksEnhancement) {
+                AppRow("要用 ${provider.displayName} 整理文字嗎？", "同意後，轉出的文字會送到 ${provider.displayName}", trailing = {
+                    TextButton(onClick = controller::useTranscriptionOnly) { Text("只轉文字") }
+                    TextButton(onClick = { controller.setEnhancementConsent(true) }) { Text("同意") }
+                })
+            }
+        }
+        if (state.floatingEnabled && ready) {
+            SectionHeader("試試看")
+            var sample by rememberSaveable { mutableStateOf("") }
+            OutlinedTextField(
+                value = sample, onValueChange = { sample = it }, shape = AppFieldShape, colors = appFieldColors(),
+                placeholder = { Text("點這裡，再按旁邊的「言」按鈕說話") },
+                minLines = 2, modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                if (state.keyboardSelected) "現在用的是 SayIt 鍵盤，切換到其他鍵盤才會出現。"
+                else "按一下開始說，再按一下寫進去。按住不動可以切到 SayIt 鍵盤，直接拖可以換位置。密碼欄不會出現。",
+                color = c.secondary, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+        if (state.floatingEnabled && state.floatingShortcut) {
+            Text(
+                "貼在螢幕邊緣、只露出半個的「言」是系統捷徑，點到會關掉浮動麥克風。到系統設定把「捷徑」關掉，它就會消失。",
+                color = c.warning, fontSize = 14.sp, lineHeight = 21.sp,
+                modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
+                    .background(c.warningBackground, RoundedCornerShape(16.dp))
+                    .clickable(onClick = openSystemPage).padding(14.dp),
+            )
+        }
+        if (state.floatingConsent) {
+            TextButton(onClick = { controller.setFloatingConsent(false) }) { Text("停用", color = c.danger) }
+        } else {
+            TextButton(onClick = onBack) { Text("不同意", color = c.secondary) }
+        }
+    }
+}
+
+@Composable
+private fun FloatingStep(number: Int, title: String, note: String) {
+    val c = LocalSayItColors.current
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(26.dp).background(c.ink, CircleShape), contentAlignment = Alignment.Center) {
+            Text("$number", color = c.inverse, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Column {
+            Text(title, color = c.ink, fontSize = 16.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
+            Text(note, color = c.secondary, fontSize = 13.5.sp, lineHeight = 19.sp)
+        }
+    }
+}
+
+/** 系統設定頁的示意，不能按。 */
+@Composable
+private fun FloatingSwitch(title: String, note: String, on: Boolean) {
+    val c = LocalSayItColors.current
+    Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = if (on) c.ink else c.secondary, fontSize = 15.sp)
+            Text(note, color = if (on) c.good else c.secondary, fontSize = 13.5.sp,
+                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+        }
+        Switch(checked = on, onCheckedChange = null)
+    }
+}
+
+@Composable
 fun KeyboardSettingsScreen(
     focusTrial: Boolean,
     state: AppUiState,
     controller: AppController,
+    onOpenFloating: () -> Unit,
     onBack: () -> Unit,
 ) {
     val c = LocalSayItColors.current
@@ -571,6 +786,16 @@ fun KeyboardSettingsScreen(
                 onClick = { if (!state.hasMicPermission) micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
             )
             HorizontalDivider(Modifier.padding(start = 52.dp), color = c.line)
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                AppRow(
+                    title = "浮動麥克風",
+                    icon = Icons.Rounded.Mic,
+                    subtitle = if (state.floatingEnabled) "已開啟" else "未開啟",
+                    chevron = true,
+                    onClick = onOpenFloating,
+                )
+                HorizontalDivider(Modifier.padding(start = 52.dp), color = c.line)
+            }
             AppRow(
                 title = "觸覺回饋",
                 icon = Icons.Rounded.Vibration,

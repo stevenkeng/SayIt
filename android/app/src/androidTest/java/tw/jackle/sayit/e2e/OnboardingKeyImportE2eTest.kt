@@ -52,6 +52,7 @@ import tw.jackle.sayit.core.sync.SyncBundle
 import tw.jackle.sayit.core.sync.SyncRunState
 import tw.jackle.sayit.core.sync.DesktopVocabularySnapshot
 import tw.jackle.sayit.core.text.EnhancementProvider
+import tw.jackle.sayit.core.text.ModelCatalog
 import tw.jackle.sayit.ui.syncNetworks
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -89,6 +90,7 @@ class OnboardingKeyImportE2eTest {
 
     @Volatile private var groqStatus = 200
     private var originalTutorialSeen = false
+    private var originalFloatingIntroSeen = false
 
     private val fakeGroqModels = Interceptor { chain ->
         Response.Builder()
@@ -115,6 +117,8 @@ class OnboardingKeyImportE2eTest {
         app.preferences.syncTutorialSeen = false
         originalOnboarding = app.preferences.onboardingCompleted
         app.preferences.onboardingCompleted = false
+        originalFloatingIntroSeen = app.preferences.floatingIntroSeen
+        app.preferences.floatingIntroSeen = false
         EnhancementProvider.entries.forEach { app.vault.deleteKey(it) }
         app.keyValidator = GroqKeyValidator(OkHttpClient.Builder().addInterceptor(fakeGroqModels).build())
         app.testScanFrames = emptyList()
@@ -135,6 +139,110 @@ class OnboardingKeyImportE2eTest {
         prefs.edit().putString("ui_locale", originalLocale).apply()
         app.preferences.syncTutorialSeen = originalTutorialSeen
         app.preferences.onboardingCompleted = originalOnboarding
+        app.preferences.floatingIntroSeen = originalFloatingIntroSeen
+    }
+
+    // 浮動麥克風推薦：引導最後一頁跳過後，首頁也不再推薦
+    @Test
+    fun onboardingSuggestsFloatingOnceThenSkips() {
+        assumeFloatingSuggestable()
+        openFloatingSuggestion()
+        find("先跳過").click()
+        find("詞庫")
+        assertTrue(app.preferences.floatingIntroSeen)
+        assertFalse(device.hasObject(By.text(FLOATING_CARD)))
+    }
+
+    // 試說後按完成也會到推薦頁；畫面重建後仍在推薦頁；選設定才完成引導並打開說明頁，返回是首頁。全程不改無障礙同意
+    @Test
+    fun onboardingSuggestionOpensFloatingPage() {
+        assumeFloatingSuggestable()
+        val consent = app.preferences.floatingMicConsent
+        openKeyStep()
+        find("手動輸入金鑰").click()
+        find("稍後再設").click()
+        assertTrue(device.wait(Until.hasObject(By.clazz("android.widget.EditText")), TIMEOUT_MS))
+        device.waitForIdle()
+        device.findObject(By.clazz("android.widget.EditText")).text = "試說"
+        find("完成").click()
+        find("先跳過")
+        scenario!!.recreate()
+        find("先跳過")
+        assertFalse(app.preferences.onboardingCompleted)
+        find("設定浮動麥克風").click()
+        find("等一下在系統設定這樣按")
+        assertTrue(app.preferences.onboardingCompleted)
+        assertTrue(app.preferences.floatingIntroSeen)
+        device.pressBack()
+        find("詞庫")
+        assertFalse(device.hasObject(By.text(FLOATING_CARD)))
+        assertEquals(consent, app.preferences.floatingMicConsent)
+    }
+
+    // 看過推薦或已經開著浮動麥克風：引導直接完成，首頁沒有卡片
+    @Test
+    fun noSuggestionWhenSeenOrAlreadyOn() {
+        assumeFloatingSuggestable()
+        app.preferences.floatingIntroSeen = true
+        openKeyStep()
+        find("手動輸入金鑰").click()
+        find("稍後再設").click()
+        find("略過，直接進入主畫面").click()
+        find("詞庫")
+        assertTrue(app.preferences.onboardingCompleted)
+        assertFalse(device.hasObject(By.text(FLOATING_CARD)))
+        scenario!!.close()
+
+        val service = "${app.packageName}/tw.jackle.sayit.floating.FloatingMicService"
+        val originalServices = device.executeShellCommand("settings get secure enabled_accessibility_services").trim()
+        val originalConsent = app.preferences.floatingMicConsent
+        try {
+            app.preferences.floatingIntroSeen = false
+            app.preferences.floatingMicConsent = true
+            device.executeShellCommand("settings put secure enabled_accessibility_services $service")
+            app.controller.refresh()
+            assertTrue(app.controller.state.value.floatingEnabled)
+            scenario = ActivityScenario.launch(MainActivity::class.java)
+            find("詞庫")
+            device.waitForIdle()
+            assertFalse(device.hasObject(By.text(FLOATING_CARD)))
+        } finally {
+            scenario?.close()
+            app.preferences.floatingMicConsent = originalConsent
+            if (originalServices == "null" || originalServices.isEmpty()) device.executeShellCommand("settings delete secure enabled_accessibility_services")
+            else device.executeShellCommand("settings put secure enabled_accessibility_services $originalServices")
+        }
+    }
+
+    // 舊使用者更新後：首頁卡片按關閉就不再出現；點卡片會打開說明頁，之後也不再出現
+    @Test
+    fun homeCardSuggestsFloatingUntilOpenedOrDismissed() {
+        assumeFloatingSuggestable()
+        app.preferences.onboardingCompleted = true
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        find(FLOATING_CARD)
+        device.findObject(By.desc("不再顯示")).click()
+        assertTrue(device.wait(Until.gone(By.text(FLOATING_CARD)), TIMEOUT_MS))
+        assertTrue(app.preferences.floatingIntroSeen)
+        find("詞庫")
+        assertFalse(device.hasObject(By.text("等一下在系統設定這樣按")))
+        scenario!!.close()
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        find("詞庫")
+        device.waitForIdle()
+        assertFalse(device.hasObject(By.text(FLOATING_CARD)))
+        scenario!!.close()
+
+        app.preferences.floatingIntroSeen = false
+        val consent = app.preferences.floatingMicConsent
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        find(FLOATING_CARD).click()
+        find("等一下在系統設定這樣按")
+        assertTrue(app.preferences.floatingIntroSeen)
+        assertEquals(consent, app.preferences.floatingMicConsent)
+        device.pressBack()
+        find("詞庫")
+        assertFalse(device.hasObject(By.text(FLOATING_CARD)))
     }
 
     // 1. Groq 驗證失敗：什麼都不存，顯示原因並允許重掃
@@ -522,7 +630,9 @@ class OnboardingKeyImportE2eTest {
     }
 
     @Test
-    fun rejectedKeyStaysOpenUntilReplacementSucceeds() {
+    fun rejectedKeyStaysOpenUntilReplacementSucceeds() = keepEnhancementPrefs {
+        // 整理用 OpenAI 時，Groq 被拒仍要先顯示 Groq；換好 Groq 後整理服務不變
+        app.preferences.enhancementProvider = EnhancementProvider.OPENAI
         app.vault.saveKey(EnhancementProvider.GROQ, FOUR_KEYS.getValue(EnhancementProvider.GROQ))
         scenario = ActivityScenario.launch(Intent(app, MainActivity::class.java).apply {
             action = MainActivity.ACTION_GROQ_SETTINGS
@@ -561,10 +671,12 @@ class OnboardingKeyImportE2eTest {
         find("更換金鑰")
         assertFalse(device.hasObject(By.text(warning)))
         assertSaved(mapOf(EnhancementProvider.GROQ to replacement))
+        assertEquals(EnhancementProvider.OPENAI, app.preferences.enhancementProvider)
     }
 
     @Test
-    fun savedKeyStaysCollapsedUntilReplacement() {
+    fun savedKeyStaysCollapsedUntilReplacement() = keepEnhancementPrefs {
+        app.preferences.enhancementProvider = EnhancementProvider.GROQ
         app.preferences.onboardingCompleted = true
         app.vault.saveKey(EnhancementProvider.GROQ, FOUR_KEYS.getValue(EnhancementProvider.GROQ))
         scenario = ActivityScenario.launch(MainActivity::class.java)
@@ -592,6 +704,82 @@ class OnboardingKeyImportE2eTest {
     }
 
     @Test
+    fun savingKeyFromServicePickerUsesItAndKeyCardShowsItAgain() {
+        keepEnhancementPrefs {
+            app.preferences.onboardingCompleted = true
+            app.preferences.enhancementEnabled = true
+            app.preferences.enhancementProvider = EnhancementProvider.GROQ
+            app.vault.saveKey(EnhancementProvider.GROQ, FOUR_KEYS.getValue(EnhancementProvider.GROQ))
+            scenario = ActivityScenario.launch(MainActivity::class.java)
+            device.wait(Until.findObject(By.desc("設定")), TIMEOUT_MS)!!.click()
+            find("轉錄與整理").click()
+            find("刪除 Groq 金鑰")
+            device.findObject(By.scrollable(true))
+                .scrollUntil(androidx.test.uiautomator.Direction.DOWN, Until.findObject(By.text("整理服務商")))
+            find("整理服務商")
+            find("OpenAI").click()
+            find("儲存 OpenAI 金鑰")
+            device.findObject(By.clazz("android.widget.EditText")).text = FOUR_KEYS.getValue(EnhancementProvider.OPENAI)
+            find("儲存 OpenAI 金鑰").click()
+            assertTrue(device.wait(Until.gone(By.text("儲存 OpenAI 金鑰")), TIMEOUT_MS))
+            assertEquals(EnhancementProvider.OPENAI, app.preferences.enhancementProvider)
+            repeat(3) { if (!device.wait(Until.hasObject(By.text("從電腦更新")), 1500)) device.pressBack() }
+            find("轉錄與整理").click()
+            find("刪除 OpenAI 金鑰")
+            assertEquals(EnhancementProvider.OPENAI, app.preferences.enhancementProvider)
+        }
+    }
+
+    @Test
+    fun savingKeyFromKeyCardUsesItAndFailedSaveKeepsCurrentService() {
+        keepEnhancementPrefs {
+            app.preferences.onboardingCompleted = true
+            app.preferences.enhancementEnabled = true
+            app.preferences.enhancementProvider = EnhancementProvider.GROQ
+            app.vault.saveKey(EnhancementProvider.GROQ, FOUR_KEYS.getValue(EnhancementProvider.GROQ))
+            scenario = ActivityScenario.launch(MainActivity::class.java)
+            device.wait(Until.findObject(By.desc("設定")), TIMEOUT_MS)!!.click()
+            find("轉錄與整理").click()
+            find("切換服務商").click()
+            find("OpenAI · 未設定").click()
+            device.findObject(By.clazz("android.widget.EditText")).text = "test中"
+            find("儲存 OpenAI 金鑰").click()
+            find("好").click()
+            assertEquals(EnhancementProvider.GROQ, app.preferences.enhancementProvider)
+            assertTrue(find("儲存 OpenAI 金鑰").isEnabled)
+            device.findObject(By.clazz("android.widget.EditText")).text = FOUR_KEYS.getValue(EnhancementProvider.OPENAI)
+            find("儲存 OpenAI 金鑰").click()
+            assertTrue(device.wait(Until.gone(By.text("儲存 OpenAI 金鑰")), TIMEOUT_MS))
+            assertEquals(EnhancementProvider.OPENAI, app.preferences.enhancementProvider)
+            repeat(3) { if (!device.wait(Until.hasObject(By.text("從電腦更新")), 1500)) device.pressBack() }
+            find("轉錄與整理").click()
+            find("刪除 OpenAI 金鑰")
+        }
+    }
+
+    @Test
+    fun keyCardShowsGroqFirstAndSameServiceKeyKeepsFollowingComputer() {
+        keepEnhancementPrefs {
+            app.preferences.onboardingCompleted = true
+            app.preferences.enhancementEnabled = true
+            prefs.edit().remove("local_enhancement_provider").remove("local_enhancement_model")
+                .putString("enhancement_provider", EnhancementProvider.OPENAI.id)
+                .putString("enhancement_model", ModelCatalog.defaultModelFor(EnhancementProvider.OPENAI).id).commit()
+            scenario = ActivityScenario.launch(MainActivity::class.java)
+            device.wait(Until.findObject(By.desc("設定")), TIMEOUT_MS)!!.click()
+            find("轉錄與整理").click()
+            find("驗證並儲存 Groq 金鑰")
+            find("切換服務商").click()
+            find("OpenAI · 未設定").click()
+            device.findObject(By.clazz("android.widget.EditText")).text = FOUR_KEYS.getValue(EnhancementProvider.OPENAI)
+            find("儲存 OpenAI 金鑰").click()
+            assertTrue(device.wait(Until.gone(By.text("儲存 OpenAI 金鑰")), TIMEOUT_MS))
+            assertEquals(EnhancementProvider.OPENAI, app.preferences.enhancementProvider)
+            assertFalse(prefs.contains("local_enhancement_provider"))
+        }
+    }
+
+    @Test
     fun openingKeyboardSettingsNormallyKeepsPermissionRowsVisible() {
         app.preferences.onboardingCompleted = true
         scenario = ActivityScenario.launch(MainActivity::class.java)
@@ -614,7 +802,7 @@ class OnboardingKeyImportE2eTest {
                     keyStatuses = mapOf(EnhancementProvider.GROQ to "已設定"))
                 SayItTheme(empty.appearance) {
                     if (trial.value) {
-                        KeyboardSettingsScreen(true, empty, app.controller) { trial.value = false }
+                        KeyboardSettingsScreen(true, empty, app.controller, onOpenFloating = {}) { trial.value = false }
                     } else {
                         HomeScreen(empty, app.controller, {}, {}, { trial.value = it }, {}, {}, {})
                     }
@@ -971,6 +1159,21 @@ class OnboardingKeyImportE2eTest {
         return listOf(slices.last(), header) + slices
     }
 
+    private fun assumeFloatingSuggestable() {
+        app.controller.refresh()
+        assumeTrue("浮動麥克風要 Android 13 以上且尚未開啟", android.os.Build.VERSION.SDK_INT >= 33 && !app.controller.state.value.floatingEnabled)
+    }
+
+    /** 從引導第 3 步選手動、稍後再設、略過試說，走到浮動麥克風推薦頁。 */
+    private fun openFloatingSuggestion() {
+        openKeyStep()
+        find("手動輸入金鑰").click()
+        find("稍後再設").click()
+        find("略過試說").click()
+        find("先跳過")
+        assertFalse(app.preferences.onboardingCompleted)
+    }
+
     private fun openKeyStep() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
         find("開始設定（約 1 分鐘）").click()
@@ -1007,6 +1210,20 @@ class OnboardingKeyImportE2eTest {
         EnhancementProvider.entries.forEach { assertEquals(it.displayName, KeyReadResult.NotFound, app.vault.readKey(it)) }
     }
 
+    /** 測試會改整理服務設定，結束時還原。 */
+    private fun keepEnhancementPrefs(block: () -> Unit) {
+        val fields = listOf("enhancement_enabled", "enhancement_provider", "enhancement_model", "local_enhancement_provider", "local_enhancement_model")
+        val original = prefs.all.filterKeys { it in fields }
+        try {
+            block()
+        } finally {
+            prefs.edit().apply {
+                fields.forEach { remove(it) }
+                original.forEach { (k, v) -> if (v is Boolean) putBoolean(k, v) else putString(k, v as String) }
+            }.commit()
+        }
+    }
+
     private fun scrollToBottom() {
         device.findObject(By.scrollable(true))?.scroll(androidx.test.uiautomator.Direction.DOWN, 1f)
         device.waitForIdle()
@@ -1017,6 +1234,7 @@ class OnboardingKeyImportE2eTest {
 
     companion object {
         /** 所有 E2E 會寫進裝置的假金鑰；只有這些可以被測試刪掉。 */
+        private const val FLOATING_CARD = "新功能：用原本的鍵盤也能說話"
         private val TEST_KEY_VALUES = setOf(
             "gsk_e2e_fake_key_never_sent",
             "gsk_e2e_fake_never_sent",

@@ -7,7 +7,8 @@ final class AppModel: ObservableObject {
     @Published var statistics = RecordStatistics(now: Date())
     @Published var hasMore = false
     @Published var isLoading = false
-    @Published var snapshot: IosSnapshot?
+    @Published var settings: (snapshot: IosSnapshot, hasSync: Bool, canFollow: Bool)?
+    var snapshot: IosSnapshot? { settings?.snapshot }
     @Published var dictionary: IosDictionary?
     @Published var keyStatuses: [EnhancementProvider: String] = [:]
     @Published var fullAccessStatus = "尚未確認"
@@ -43,21 +44,22 @@ final class AppModel: ObservableObject {
         microphonePermission = AVAudioApplication.shared.recordPermission
         var syncProblems: [String] = []
         do {
-            source = try store.source()
+            let current = try store.source()
+            source = current
             hasScan = try store.hasScan()
             for provider in EnhancementProvider.allCases {
                 do { keyStatuses[provider] = try store.read(provider.keyAccount) == nil ? "未設定" : "已設定" }
                 catch { keyStatuses[provider] = error.localizedDescription }
             }
-            do { snapshot = try IosSyncedSettings.snapshot { try store.read($0) } }
-            catch { snapshot = nil; syncProblems.append("無法讀取設定：\(error.localizedDescription)") }
+            do { settings = try store.effectiveSettings(expecting: current) }
+            catch { settings = nil; syncProblems.append("無法讀取設定：\(error.localizedDescription)") }
             do { dictionary = try IosSyncedSettings.dictionary { try store.read($0) } }
             catch { dictionary = nil; syncProblems.append("無法讀取詞庫：\(error.localizedDescription)") }
         } catch {
             source = nil
             hasScan = false
             keyStatuses = [:]
-            snapshot = nil
+            settings = nil
             dictionary = nil
             syncProblems.append("無法讀取資料來源，請解鎖後重試。")
         }
@@ -136,9 +138,16 @@ final class AppModel: ObservableObject {
         refresh()
         return result
     }
-    func saveKey(_ value: String, provider: EnhancementProvider = .groq) {
-        do { try store.setKey(value.trimmingCharacters(in: .whitespacesAndNewlines), for: provider); refresh() }
-        catch { message = error.localizedDescription }
+    func saveKey(_ value: String, provider: EnhancementProvider = .groq) -> Bool {
+        guard let source else { return false }
+        do {
+            try store.saveKeyAndUse(value.trimmingCharacters(in: .whitespacesAndNewlines), for: provider, expecting: source)
+            refresh()
+            return true
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
     }
     func deleteKey(_ provider: EnhancementProvider) {
         do { try store.setKey(nil, for: provider); refresh() }

@@ -3,6 +3,8 @@ import { createPinia, setActivePinia } from "pinia";
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
 
+const resetNotice = vi.fn();
+vi.mock("vue-sonner", () => ({ toast: { warning: resetNotice } }));
 const mockStoreData = new Map<string, unknown>();
 const mockStoreGet = vi.fn(async (key: string) => mockStoreData.get(key));
 const mockStoreSet = vi.fn(async (key: string, value: unknown) => {
@@ -35,6 +37,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 describe("useSettingsStore", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    resetNotice.mockClear();
     mockStoreData.clear();
     mockStoreGet.mockClear();
     mockStoreSet.mockClear();
@@ -48,6 +51,177 @@ describe("useSettingsStore", () => {
   // ==========================================================================
   // loadSettings
   // ==========================================================================
+
+  describe("取消錄音鍵", () => {
+    beforeEach(() => { mockStoreData.set("selectedLocale", "zh-TW"); });
+    const esc = { keycode: 27, modifiers: [] };
+    const f13 = { keycode: 124, modifiers: [] };
+    const combo = { keycode: 124, modifiers: ["option"] } as const;
+
+    it("預設 ESC，錄製組合後重開、跨視窗刷新都沿用新鍵", async () => {
+      const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+      const store = useSettingsStore();
+      await store.loadSettings();
+      expect(store.cancelKey).toEqual(esc);
+      expect(mockInvoke).toHaveBeenCalledWith("update_hotkey_config", expect.objectContaining({ cancelKey: esc }));
+      await store.refreshCrossWindowSettings();
+      expect(store.cancelKey).toEqual(esc);
+      await store.saveCancelKey({ keycode: 124, modifiers: ["option"] });
+      expect(mockInvoke).toHaveBeenCalledWith("update_hotkey_config", expect.objectContaining({ cancelKey: combo }));
+      setActivePinia(createPinia());
+      const reopened = useSettingsStore();
+      await reopened.loadSettings(true);
+      expect(resetNotice).not.toHaveBeenCalled();
+      expect(reopened.cancelKey).toEqual(combo);
+      expect(mockInvoke).toHaveBeenLastCalledWith("update_hotkey_config", expect.objectContaining({ cancelKey: combo }));
+      await reopened.saveCancelKey(esc);
+      await store.refreshCrossWindowSettings();
+      expect(store.cancelKey).toEqual(esc);
+    });
+
+    it("雙向擋同主鍵，拒絕修飾鍵和弦，保留原自訂槽", async () => {
+      const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+      const store = useSettingsStore();
+      await store.loadSettings();
+      await store.saveCancelKey(f13);
+      mockStoreSet.mockClear();
+      await expect(store.saveCustomTriggerKey(124, "F13", "hold")).rejects.toThrow("取消錄音鍵");
+      await expect(store.saveComboTriggerKey({ combo: { keycode: 124, modifiers: ["shift"] } }, "F13", "hold")).rejects.toThrow("取消錄音鍵");
+      await expect(store.saveCancelKey({ keycode: 165, modifiers: [] })).rejects.toThrow("取消錄音鍵");
+      for (const keycode of [164, 165]) {
+        const chord = { keycode, modifiers: [], chordKeycodes: [163, keycode] };
+        await expect(store.saveCancelKey(chord)).rejects.toThrow("請只按一個修飾鍵，或按一個一般鍵（可搭配修飾鍵）");
+      }
+      expect(mockStoreSet).not.toHaveBeenCalled();
+      await store.saveCancelKey(esc);
+      await store.saveComboTriggerKey({ combo: { keycode: 124, modifiers: ["shift"] } }, "F13", "hold");
+      await expect(store.saveCancelKey(f13)).rejects.toThrow("取消錄音鍵");
+      expect(store.cancelKey).toEqual(esc);
+    });
+
+    it("首次載入完成前從設定頁錄製，沿用平台預設觸發鍵", async () => {
+      const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+      const store = useSettingsStore();
+      await store.saveCancelKey(f13);
+      expect(store.hotkeyConfig?.triggerKey).toBe("rightAlt");
+    });
+
+    it("Mac 預設 Fn 互斥，換 F13 可存 Fn，切回 Fn 重設 ESC", async () => {
+      const spy = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mac");
+      try {
+        const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+        const store = useSettingsStore();
+        await store.loadSettings();
+        expect(store.cancelKey.keycode).toBe(53);
+        await expect(store.saveCancelKey({ keycode: 63, modifiers: [] })).rejects.toThrow("取消錄音鍵");
+        await store.saveCustomTriggerKey(105, "F13", "hold");
+        await store.saveCancelKey({ keycode: 63, modifiers: [] });
+        await store.switchToPresetMode("fn", "hold");
+        expect(store.cancelKey).toEqual({ keycode: 53, modifiers: [] });
+        expect(resetNotice).toHaveBeenCalledTimes(1);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("兩平台預設觸發鍵依實體左右鍵碼互斥", async () => {
+      const { getTriggerKeycodes } = await import("../../src/lib/keycodeMap");
+      const spy = vi.spyOn(navigator, "userAgent", "get");
+      try {
+        spy.mockReturnValue("Mac");
+        expect(getTriggerKeycodes("fn")).toEqual([63]);
+        expect(getTriggerKeycodes("option")).toEqual([58]);
+        expect(getTriggerKeycodes("rightOption")).toEqual([61]);
+        expect(getTriggerKeycodes("command")).toEqual([55]);
+        expect(getTriggerKeycodes("control")).toEqual([59]);
+        expect(getTriggerKeycodes("rightControl")).toEqual([62]);
+        expect(getTriggerKeycodes("shift")).toEqual([56]);
+        spy.mockReturnValue("Windows");
+        expect(getTriggerKeycodes("leftAlt")).toEqual([164]);
+        expect(getTriggerKeycodes("rightAlt")).toEqual([165]);
+        expect(getTriggerKeycodes("control")).toEqual([162]);
+        expect(getTriggerKeycodes("rightControl")).toEqual([163]);
+        expect(getTriggerKeycodes("shift")).toEqual([160]);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("單顆左 Alt 可存並重開，錄觸發單鍵與和弦都擋，搭配一般鍵可用", async () => {
+      const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+      const left = { keycode: 164, modifiers: [] };
+      await useSettingsStore().saveCancelKey({ ...left, chordKeycodes: [] });
+      expect(mockStoreData.get("hotkeyCancelKey")).toEqual(left);
+      setActivePinia(createPinia());
+      const store = useSettingsStore();
+      await store.loadSettings(true);
+      expect(store.cancelKey).toEqual(left);
+      mockStoreSet.mockClear();
+      await expect(store.saveCustomTriggerKey(164, "AltLeft", "hold")).rejects.toThrow("取消錄音鍵");
+      await expect(store.saveComboTriggerKey({ chord: { keycodes: [164, 163] } }, "", "hold")).rejects.toThrow("取消錄音鍵");
+      expect(mockStoreSet).not.toHaveBeenCalled();
+      await store.saveComboTriggerKey({ combo: { keycode: 190, modifiers: ["option"] } }, "Period", "hold");
+      await store.saveCancelKey(left);
+      expect(store.cancelKey).toEqual(left);
+    });
+
+    it("錄取消鍵檢查和弦每顆鍵，恢復自訂和弦時重設衝突", async () => {
+      const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+      const store = useSettingsStore();
+      const chord = { chord: { keycodes: [163, 165] } };
+      await store.saveComboTriggerKey(chord, "", "hold");
+      for (const keycode of chord.chord.keycodes) {
+        await expect(store.saveCancelKey({ keycode, modifiers: [] })).rejects.toThrow("取消錄音鍵");
+      }
+      await store.switchToPresetMode("leftAlt", "hold");
+      await store.saveCancelKey({ keycode: 165, modifiers: [] });
+      await store.switchToCustomMode("hold");
+      expect(store.hotkeyConfig?.triggerKey).toEqual(chord);
+      expect(store.cancelKey).toEqual(esc);
+      expect(resetNotice).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["rightAlt", { chord: { keycodes: [163, 165] } }])("載入 %j 與右 Alt 衝突時修正", async (key) => {
+      mockStoreData.set("hotkeyTriggerKey", key);
+      mockStoreData.set("hotkeyCancelKey", { keycode: 165, modifiers: [] });
+      const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+      await useSettingsStore().loadSettings(true);
+      expect(mockStoreData.get("hotkeyCancelKey")).toEqual(esc);
+      expect(resetNotice).toHaveBeenCalledTimes(1);
+    });
+
+    it("F13 觸發→預設→取消 F13→恢復自訂，保留觸發並重設一次", async () => {
+      const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+      const store = useSettingsStore();
+      await store.loadSettings();
+      await store.saveCustomTriggerKey(124, "F13", "hold");
+      await expect(store.saveCancelKey({ keycode: 124, modifiers: ["shift"] })).rejects.toThrow("取消錄音鍵");
+      await store.switchToPresetMode("rightAlt", "hold");
+      await store.saveCancelKey(f13);
+      mockInvoke.mockClear();
+      await store.switchToCustomMode("hold");
+      expect(mockStoreData.get("hotkeyCancelKey")).toEqual(esc);
+      expect(mockInvoke).toHaveBeenCalledWith("update_hotkey_config", {
+        triggerKey: { custom: { keycode: 124 } }, triggerMode: "hold", cancelKey: esc,
+      });
+      await store.switchToCustomMode("hold");
+      expect(resetNotice).toHaveBeenCalledTimes(1);
+      expect(resetNotice.mock.calls[0][0]).toContain("取消錄音鍵重設為 ESC");
+    });
+
+    it("啟動時 HUD 先讀也不搶走主視窗的重設提示", async () => {
+      mockStoreData.set("hotkeyTriggerKey", { custom: { keycode: 124 } });
+      mockStoreData.set("hotkeyCancelKey", combo);
+      const { useSettingsStore } = await import("../../src/stores/useSettingsStore");
+      await useSettingsStore().loadSettings();
+      expect(resetNotice).not.toHaveBeenCalled();
+      expect(mockInvoke).toHaveBeenCalledWith("update_hotkey_config", expect.objectContaining({ cancelKey: esc }));
+      setActivePinia(createPinia());
+      await useSettingsStore().loadSettings(true);
+      expect(mockStoreData.get("hotkeyCancelKey")).toEqual(esc);
+      expect(resetNotice).toHaveBeenCalledTimes(1);
+    });
+  });
 
   describe("loadSettings", () => {
     it("[P0] 應從 store 載入已儲存的 hotkey config", async () => {
@@ -95,6 +269,7 @@ describe("useSettingsStore", () => {
       await store.loadSettings();
 
       expect(mockInvoke).toHaveBeenCalledWith("update_hotkey_config", {
+        cancelKey: { keycode: 27, modifiers: [] },
         triggerKey: "control",
         triggerMode: "hold",
       });
@@ -173,6 +348,7 @@ describe("useSettingsStore", () => {
       await store.saveHotkeyConfig("fn", "toggle");
 
       expect(mockInvoke).toHaveBeenCalledWith("update_hotkey_config", {
+        cancelKey: { keycode: 27, modifiers: [] },
         triggerKey: "fn",
         triggerMode: "toggle",
       });

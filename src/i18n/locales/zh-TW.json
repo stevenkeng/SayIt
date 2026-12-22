@@ -12,7 +12,7 @@
       "detail": "在手機的 SayIt App 裡點「從電腦同步」，掃描下方顯示的同步碼。Android App 目前在封閉測試中。",
       "heading": "用手機掃碼同步"
     },
-    "update": "請先將手機上的 SayIt 更新到最新版",
+    "update": "手機請先更新到 iPhone 1.1／Android 1.1",
     "keys": "金鑰",
     "keysUnit": "把",
     "settings": "設定",
@@ -31,11 +31,13 @@
     "single": "單張同步碼",
     "loop": "循環播放",
     "multi": "多張碼",
-    "multiWifi": "多張碼＋Wi-Fi",
+    "pin": "請在手機輸入確認碼",
+    "sending": "傳送中",
+    "failed": "傳送失敗，請按「顯示同步碼」再試一次",
     "fallback": "手機連不上？改用多張碼",
     "confirm": "請在手機上確認是否已收齊。",
     "back": "返回同步頁",
-    "guide": "在手機的 SayIt App 裡點「從電腦同步」，或到設定點「從電腦更新」。點「開始掃碼」，允許使用相機。",
+    "guide": "在手機的 SayIt App 裡點「從電腦同步」，或到設定點「從電腦更新」。點「開始掃碼」，允許使用相機。手機和電腦要連同一個 Wi-Fi。掃碼後，這裡會出現 4 位數確認碼。",
     "aim": "請保持對準螢幕，等手機顯示已收齊。漏掃的碼會再出現。",
     "sent": "已送出",
     "wifiOnly": "詞庫較大，請讓手機與電腦連同一個 Wi-Fi。",
@@ -43,7 +45,7 @@
     "remaining": "剩下 {time}",
     "close": "關閉同步碼",
     "expired": "同步碼已關閉，請重新顯示",
-    "warning": "這個碼包含你的金鑰、設定與詞庫，不要截圖或分享；在公共場所注意螢幕不要被旁人看到。如果有人拍下同步碼，請到各服務後台更換金鑰。倒數結束不會讓已拍下的碼失效。",
+    "warning": "這幾張碼被拍到就等於金鑰外流。這個碼包含你的金鑰、設定與詞庫，不要截圖或分享；在公共場所注意螢幕不要被旁人看到。如果有人拍下同步碼，請到各服務後台更換金鑰。倒數結束不會讓已拍下的碼失效。",
     "skipped": "{providers} 金鑰讀不到或格式不對，這次會略過，可在手機設定裡手動貼上。",
     "errors": {
       "NO_GROQ": "請先儲存 Groq 金鑰。",
@@ -84,6 +86,11 @@
       "preset": "簡易",
       "custom": "自訂",
       "triggerKey": "觸發鍵",
+      "cancelKey": "取消錄音鍵",
+      "cancelHint": "可以用單鍵、組合鍵，或單獨一個修飾鍵。按下去就會取消，請選平常少用的鍵，例如 F13、右 Option 或右 Alt。在終端機或 Claude Code 裡，這樣也能避免 ESC 同時中斷前景程式。",
+      "cancelReset": "取消錄音鍵與觸發鍵的主鍵相同，已將取消錄音鍵重設為 ESC。",
+      "keyConflict": "取消錄音鍵與觸發鍵不能使用相同的主鍵。",
+      "primaryRequired": "請只按一個修飾鍵，或按一個一般鍵（可搭配修飾鍵）。",
       "customTriggerKey": "自訂觸發鍵",
       "releaseAllHint": "請先放開所有按鍵，再按下想設定的組合",
       "notSet": "未設定",
@@ -602,10 +609,12 @@
       "conflictWarning": "此按鍵（{displayName}）可能與系統快捷鍵衝突，建議選擇其他按鍵",
       "capslockWarning": "CapsLock 在 macOS 的 Hold 模式下可能不穩定，建議使用 Toggle 模式或選擇其他按鍵",
       "presetHint": "此按鍵已在簡易模式中可用，建議切換至簡易模式",
+      "busy": "請先停止錄音，再錄製按鍵。",
+      "cancelRecordingTimeout": "未偵測到按鍵。請嘗試其他按鍵。",
       "recordingTimeout": "未偵測到按鍵。部分系統鍵無法錄製，請嘗試其他按鍵，或在簡易模式選擇支援的按鍵。",
       "unsupportedKey": "不支援此按鍵",
       "keycodeCollision": "此按鍵在 macOS 上與 {target} 共用相同代碼，兩者會同時觸發",
-      "escReserved": "ESC 鍵已保留為全域中斷鍵，無法作為觸發鍵使用"
+      "escReserved": "ESC 不能當觸發鍵，觸發鍵也不能與取消錄音鍵使用相同的主鍵。"
     }
   },
   "format": {
@@ -646,8 +655,8 @@
     },
     "upgradeNotice": {
       "title": "SayIt 更新摘要",
-      "item1": "電腦設定帶到手機：手機掃一下電腦上的同步碼，金鑰、整理方式和詞庫一次帶過去，不經雲端（Android App 與 iPhone 掃碼即將推出）",
-      "item2": "Windows 閃退修正：使用部分輸入法時 SayIt 會閃退的問題修好了",
+      "item1": "取消鍵可以自己選：取消錄音不一定要按 ESC，可以改成單鍵、組合鍵，或單獨一個 ⌥、Ctrl 這類按鍵",
+      "item2": "同步到手機更安全：手機掃碼後，要輸入電腦上的 4 位數才會開始傳（手機版需更新到 1.1.0）",
       "dismiss": "了解"
     },
     "status": {

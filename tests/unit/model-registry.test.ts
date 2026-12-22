@@ -20,11 +20,18 @@ function isForkOnlyLlmModel({ providerId, id }: { providerId: string; id: string
 }
 
 it("iOS 掃碼同步的模型清單與桌面一致", () => {
-  const llm = Object.entries(models.llm).flatMap(([providerId, ids]) =>
-    ids.map((id) => [providerId, id]),
+  const llm = Object.entries(models.llm).flatMap(([providerId, list]) =>
+    list.map(({ id, displayName, isDefault }) => [providerId, id, displayName, isDefault]),
   );
   const upstreamDesktopLlm = LLM_MODEL_LIST.filter((model) => !isForkOnlyLlmModel(model));
-  expect(llm.sort()).toEqual(upstreamDesktopLlm.map(({ providerId, id }) => [providerId, id]).sort());
+  expect(llm.sort()).toEqual(
+    upstreamDesktopLlm.map(({ providerId, id, displayName, isDefault }) => [
+      providerId,
+      id,
+      displayName,
+      isDefault,
+    ]).sort(),
+  );
   const upstreamDesktopWhisper = WHISPER_MODEL_LIST.filter(({ id }) => !isOpenRouterModelId(id) && !isDeepgramModelId(id));
   expect([...models.whisper].sort()).toEqual(upstreamDesktopWhisper.map(({ id }) => id).sort());
 });
