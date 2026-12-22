@@ -68,12 +68,14 @@ paths:
 | `play_stop_sound` | `plugins/sound_feedback.rs` | useVoiceFlowStore | — | `()` |
 | `play_error_sound` | `plugins/sound_feedback.rs` | useVoiceFlowStore | — | `()` |
 | `play_learned_sound` | `plugins/sound_feedback.rs` | NotchHud.vue | — | `()` |
-| `fork_lecture_prepare` | `plugins/fork_lecture.rs` | useForkLectureStore | `source_path: String` | `Result<LecturePrepared, String>`（`{jobId, durationMs, decoder, isTruncated, chunks[{index, filePath, startMs, endMs, isSilent}]}`）；command(async)、spawn_blocking；解碼成 16 kHz 單聲道、4～8 分鐘在安靜處切 WAV；錯誤前綴 `LECTURE_NOT_FOUND`／`LECTURE_UNSUPPORTED`／`LECTURE_NO_AUDIO`／`LECTURE_CANCELLED`／`LECTURE_FAILED` |
+| `fork_exit_guard_set` | `plugins/fork_exit_guard.rs` | useForkLectureStore（LectureExitGuard.vue） | `is_busy: bool` | `()`；true＝音檔還在轉錄，關閉 App 前先問 |
+| `fork_quit_app` | `plugins/fork_exit_guard.rs` | useForkLectureStore（LectureExitGuard.vue） | `app: AppHandle` | `()`；使用者同意後真的關閉 |
+| `fork_lecture_prepare` | `plugins/fork_lecture.rs` | useForkLectureStore | `source_path: String, ranges: Option<Vec<{startMs, endMs}>>, keep_job_ids: Option<Vec<String>>` | `Result<LecturePrepared, String>`（`{jobId, durationMs, decoder, isTruncated, chunks[{index, filePath, startMs, endMs, isSilent}]}`）；command(async)、spawn_blocking；解碼成 16 kHz 單聲道、4～8 分鐘在安靜處切 WAV；有給 `ranges` 就只切出那些範圍（接續沒做完的檔案，chunks 依序對應）；`keep_job_ids` 是還在用的 WAV 資料夾，清 24 小時前的舊資料夾時留著；錯誤前綴 `LECTURE_NOT_FOUND`／`LECTURE_UNSUPPORTED`／`LECTURE_NO_AUDIO`／`LECTURE_CANCELLED`／`LECTURE_FAILED` |
 | `fork_lecture_cancel_prepare` | `plugins/fork_lecture.rs` | useForkLectureStore | — | `()`（取消正在解碼的那個檔案） |
 | `fork_lecture_split_chunk` | `plugins/fork_lecture.rs` | useForkLectureStore | `file_path: String, near_ms: Option<u64>` | `Result<LectureSplit, String>`（`{first, second}`，時間相對於原段開頭）；`near_ms` 沒給切在 30%～70% 最安靜處（送出失敗），有給切在它前後 15 秒內（試聽片段）；路徑必須在 lecture-jobs 內 |
 | `fork_lecture_delete_job` | `plugins/fork_lecture.rs` | useForkLectureStore | `job_id: String` | `Result<(), String>`（刪 lecture-jobs/<job_id>） |
 | `fork_lecture_write_text` | `plugins/fork_lecture.rs` | useForkLectureStore | `path: String, contents: String, create_new: Option<bool>` | `Result<(), String>`；`create_new` 為 true 時檔案已存在回 `LECTURE_EXISTS`、不覆蓋（全部匯出） |
-| `fork_lecture_save_result` | `plugins/fork_lecture_saved.rs` | useForkLectureStore | `id: String`（英數字與 `-`，最多 64 字）, `contents: String`（前端 `forkLectureSaved.ts` 的 JSON） | `Result<(), String>`；寫進 App 資料夾 `lecture-results/<id>.json`，先寫暫存檔再改名；command(async) |
+| `fork_lecture_save_result` | `plugins/fork_lecture_saved.rs` | useForkLectureStore | `id: String`（英數字與 `-`，最多 64 字）, `contents: String`（前端 `forkLectureSaved.ts` 的 JSON） | `Result<(), String>`；寫進 App 資料夾 `lecture-results/<id>.json`，先寫暫存檔並 fsync 再改名；每轉好一段寫一次；command(async) |
 | `fork_lecture_load_results` | `plugins/fork_lecture_saved.rs` | useForkLectureStore（音檔轉錄頁打開時） | — | `Result<Vec<String>, String>`；每個存檔的內容，資料夾不存在回空陣列，讀不了的檔案跳過並記日誌；command(async) |
 | `fork_lecture_delete_result` | `plugins/fork_lecture_saved.rs` | useForkLectureStore（移除、全部清除） | `id: String` | `Result<(), String>`；檔案不存在也回 Ok；command(async) |
 | `start_hotkey_recording` | `plugins/hotkey_listener.rs` | SettingsView、OnboardingDialog | `state: State<HotkeyListenerState>, for_cancel: bool` | `Result<(), &'static str>`（按住觸發鍵或 Toggle 錄音中拒絕錄鍵，回 `hotkey_busy`） |
@@ -98,6 +100,7 @@ paths:
 | `audio:waveform` | audio_recorder.rs | `AUDIO_WAVEFORM` | `WaveformPayload { levels: [f32; 6] }` |
 | `audio:preview-level` | audio_recorder.rs | `AUDIO_PREVIEW_LEVEL` | `AudioPreviewLevelPayload { level: f32 }` |
 | `lecture:prepare-progress` | fork_lecture.rs（解碼中每 0.5 秒） | `LECTURE_PREPARE_PROGRESS` | `LecturePrepareProgressPayload { jobId, stage: decoding \| converting, processedMs, totalMs }` |
+| `fork:quit-requested` | fork_exit_guard.rs（音檔還在轉錄時按了結束、⌘Q 或 Dock 的結束；僅主視窗，已先叫出主視窗） | `FORK_QUIT_REQUESTED` | `()` |
 | `sync:progress` | sync_bundle.rs（僅主視窗，顯示確認碼、傳送中或本輪關閉） | `SYNC_PROGRESS` | `SyncProgressPayload`（`{ sid: string, state: "pin" 或 "sending" 或 "closed", pin: string 或 null }`） |
 | `sync:sent` | sync_bundle.rs（僅主視窗，完整寫出長度與密文，不代表手機已套用） | `SYNC_SENT` | `SyncSentPayload`（`{ sid: string }`） |
 | `main-window:visibility` | lib.rs（主視窗隱藏、最小化與恢復） | `MAIN_WINDOW_VISIBILITY` | `MainWindowVisibilityPayload`（boolean，false 關碼、true 恢復被中斷的待命摘要） |

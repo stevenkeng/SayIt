@@ -107,7 +107,7 @@
     "close": "關閉"
   },
   "forkLecture": {
-    "description": "把上課錄音轉成逐字稿，可以再產生潤稿後的版本。所有檔案共用下面的設定。轉好的結果會存在這台電腦，重開 App 也還在。",
+    "description": "把上課錄音轉成逐字稿，可以再產生潤稿後的版本。所有檔案共用下面的設定。每轉好一段就存在這台電腦；中途停止或關掉 App，再按「開始轉錄」會從沒做完的地方繼續。",
     "addFiles": "新增音檔",
     "emptyTitle": "選擇上課錄音",
     "emptyBody": "可以一次選好幾個檔案。開始之前可以先預覽一段，看品質再決定要不要整個轉。",
@@ -198,7 +198,7 @@
     "exported": "已存檔：{path}",
     "exportSuffixRaw": "逐字稿",
     "exportSuffixPolished": "潤稿",
-    "transcriptIncomplete": "還有 {count} 段沒轉好，逐字稿有缺。回到清單按「重送失敗的段」。",
+    "transcriptIncomplete": "還有 {count} 段沒轉好，逐字稿有缺。",
     "polishing": "潤稿中：{done} / {total} 段",
     "polishResume": "繼續潤稿",
     "polishOffHint": "打開設定裡的「潤稿」才能潤稿。",
@@ -224,7 +224,9 @@
       "loadFailed": "讀不到之前存的結果：{detail}",
       "savedSkipped": "有 {count} 個之前存的結果讀不了，已略過。",
       "saveFailed": "結果沒有存進這台電腦：{detail}。關掉 App 前請先匯出。",
-      "deleteSavedFailed": "存檔刪除失敗：{detail}。重開 App 後這個檔案可能會再出現。"
+      "deleteSavedFailed": "存檔刪除失敗：{detail}。重開 App 後這個檔案可能會再出現。",
+      "sourceMissing": "找不到原本的音檔：{path}。放回這個位置，再按一次就會接著轉。",
+      "sourceChanged": "這個位置的音檔和之前的不一樣：{path}。換回原本的錄音才能接著轉。"
     },
     "nothingToRun": "都轉好了。要轉別的錄音，按「新增音檔」；結果按每一列的「查看」。",
     "resultMeta": "{duration}，已花 {amount}",
@@ -245,6 +247,22 @@
     "clearSavedTitle": "全部清除？",
     "clearSavedBody": "已存的 {count} 個檔案的逐字稿和潤稿會從這台電腦刪除，無法復原。需要的話請先按「全部匯出」。",
     "confirmDelete": "刪除",
-    "restoredMissingHint": "這是之前存下來的結果，失敗的段不能重送。要補上，請移除這個檔案再重新加入（整個檔案會重新轉錄、重新計費）。"
+    "statusRestoring": "重新讀取音檔 {percent}%",
+    "statusRestoringNoTotal": "重新讀取音檔",
+    "runRestoring": "第 {number}/{total} 個檔案：重新讀取音檔，準備接著轉",
+    "resendMissing": "補上缺的 {count} 段（約 {amount}）",
+    "transcribing": "轉錄中：{done} / {total} 段",
+    "resendHint": "會再讀一次原本的音檔：{path}。已經轉好的段不會重送。",
+    "exit": {
+      "quitTitle": "音檔還沒轉完，要關閉嗎？",
+      "updateTitle": "音檔還沒轉完，要現在更新嗎？",
+      "body": "已經轉好的段都存好了。關閉前會先等送出的段回來並存好，不會重複付費。下次打開 App，到「音檔轉錄」按「開始轉錄」就會接著轉。",
+      "keepGoing": "繼續轉錄",
+      "stopAndQuit": "停止並關閉",
+      "stopAndUpdate": "停止並更新",
+      "waitingTitle": "正在存檔…",
+      "waitingBody": "等送出的段回來，通常不到一分鐘。不等的話，這幾段下次要重新付費。",
+      "now": "不等了"
+    }
   }
 }

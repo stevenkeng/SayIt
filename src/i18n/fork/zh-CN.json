@@ -107,7 +107,7 @@
     "close": "关闭"
   },
   "forkLecture": {
-    "description": "把上课录音转成逐字稿，可以再生成润稿后的版本。所有文件共用下面的设置。转好的结果会存在这台电脑，重新打开 App 也还在。",
+    "description": "把上课录音转成逐字稿，可以再生成润稿后的版本。所有文件共用下面的设置。每转好一段就存在这台电脑；中途停止或关掉 App，再按“开始转录”会从没做完的地方继续。",
     "addFiles": "添加音频",
     "emptyTitle": "选择上课录音",
     "emptyBody": "可以一次选多个文件。开始之前可以先预览一段，看质量再决定要不要整个转。",
@@ -198,7 +198,7 @@
     "exported": "已保存：{path}",
     "exportSuffixRaw": "逐字稿",
     "exportSuffixPolished": "润稿",
-    "transcriptIncomplete": "还有 {count} 段没转好，逐字稿有缺。回到列表按“重发失败的段”。",
+    "transcriptIncomplete": "还有 {count} 段没转好，逐字稿有缺。",
     "polishing": "润稿中：{done} / {total} 段",
     "polishResume": "继续润稿",
     "polishOffHint": "打开设置里的“润稿”才能润稿。",
@@ -224,7 +224,9 @@
       "loadFailed": "读不到之前保存的结果：{detail}",
       "savedSkipped": "有 {count} 个之前保存的结果读不了，已跳过。",
       "saveFailed": "结果没有保存到这台电脑：{detail}。关闭 App 前请先导出。",
-      "deleteSavedFailed": "删除保存的结果失败：{detail}。重新打开 App 后这个文件可能会再出现。"
+      "deleteSavedFailed": "删除保存的结果失败：{detail}。重新打开 App 后这个文件可能会再出现。",
+      "sourceMissing": "找不到原来的音频：{path}。放回这个位置，再按一次就会接着转。",
+      "sourceChanged": "这个位置的音频和之前的不一样：{path}。换回原来的录音才能接着转。"
     },
     "nothingToRun": "都转好了。要转别的录音，按“添加音频”；结果按每一行的“查看”。",
     "resultMeta": "{duration}，已花 {amount}",
@@ -245,6 +247,22 @@
     "clearSavedTitle": "全部清除？",
     "clearSavedBody": "已保存的 {count} 个文件的逐字稿和润稿会从这台电脑删除，无法恢复。需要的话请先按“全部导出”。",
     "confirmDelete": "删除",
-    "restoredMissingHint": "这是之前保存的结果，失败的段不能重发。要补上，请移除这个文件再重新加入（整个文件会重新转写、重新计费）。"
+    "statusRestoring": "重新读取音频 {percent}%",
+    "statusRestoringNoTotal": "重新读取音频",
+    "runRestoring": "第 {number}/{total} 个文件：重新读取音频，准备接着转",
+    "resendMissing": "补上缺的 {count} 段（约 {amount}）",
+    "transcribing": "转录中：{done} / {total} 段",
+    "resendHint": "会再读一次原来的音频：{path}。已经转好的段不会重发。",
+    "exit": {
+      "quitTitle": "音频还没转完，要关闭吗？",
+      "updateTitle": "音频还没转完，要现在更新吗？",
+      "body": "已经转好的段都存好了。关闭前会先等发出的段回来并存好，不会重复付费。下次打开 App，到“音频转录”按“开始转录”就会接着转。",
+      "keepGoing": "继续转录",
+      "stopAndQuit": "停止并关闭",
+      "stopAndUpdate": "停止并更新",
+      "waitingTitle": "正在保存…",
+      "waitingBody": "等发出的段回来，通常不到一分钟。不等的话，这几段下次要重新付费。",
+      "now": "不等了"
+    }
   }
 }

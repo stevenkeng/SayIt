@@ -1,8 +1,9 @@
 //! Fork：音檔轉錄的結果存在 App 資料夾的 `lecture-results`，每個音檔一個 `<id>.json`。
 //!
 //! 內容的格式由前端決定（`src/lib/forkLectureSaved.ts`），這裡只負責寫入、讀出與刪除。
-//! 寫入先寫暫存檔再改名，App 在寫到一半時被關掉，舊的存檔也不會壞掉。
+//! 每轉好一段就寫一次。先寫暫存檔、確定進了磁碟才改名：App 被關掉或斷電，舊的存檔也不會壞掉。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, Runtime};
@@ -35,12 +36,18 @@ fn check_id(id: &str) -> Result<(), String> {
     }
 }
 
+fn write_to_disk(path: &Path, contents: &str) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()
+}
+
 fn save_result(root: &Path, id: &str, contents: &str) -> Result<(), String> {
     check_id(id)?;
     std::fs::create_dir_all(root).map_err(|e| format!("{ERROR_FAILED}: {e}"))?;
     let temp_path = root.join(format!("{id}.{TEMP_EXTENSION}"));
     let final_path = root.join(format!("{id}.{RESULT_EXTENSION}"));
-    std::fs::write(&temp_path, contents).map_err(|e| format!("{ERROR_FAILED}: {e}"))?;
+    write_to_disk(&temp_path, contents).map_err(|e| format!("{ERROR_FAILED}: {e}"))?;
     std::fs::rename(&temp_path, &final_path).map_err(|e| {
         let _ = std::fs::remove_file(&temp_path);
         format!("{ERROR_FAILED}: {e}")

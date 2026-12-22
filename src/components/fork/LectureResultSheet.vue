@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 一個檔案的結果：潤稿前／潤稿後、複製、匯出 .md、重新潤稿或繼續潤稿、實際費用。
+// 一個檔案的結果：潤稿前／潤稿後、複製、匯出 .md、補上缺的段、重新潤稿或繼續潤稿、實際費用。
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Copy, Download, Loader2, RotateCcw, Sparkles, Square } from "lucide-vue-next";
@@ -39,6 +39,12 @@ watch(
 );
 
 const isPolishingThis = computed(() => lecture.runState?.phase === "polish" && lecture.runState.fileId === props.fileId);
+const isTranscribingThis = computed(
+  () =>
+    lecture.runState?.fileId === props.fileId &&
+    (lecture.runState?.phase === "transcribe" || lecture.runState?.phase === "restore"),
+);
+const resendCost = computed(() => (props.fileId ? lecture.resendEstimate(props.fileId) : 0));
 const progress = computed(() => (file.value ? fileProgress(file.value) : { done: 0, failed: 0, total: 0 }));
 const polish = computed(() => (file.value ? polishProgress(file.value) : { done: 0, fallback: 0, total: 0 }));
 const missingCount = computed(() => progress.value.total - progress.value.done);
@@ -75,6 +81,15 @@ async function handleExport() {
     if (path) feedback.show("success", t("forkLecture.exported", { path }));
   } catch (error) {
     feedback.show("error", t("forkLecture.errors.exportFailed", { detail: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+async function handleResend() {
+  if (!props.fileId) return;
+  try {
+    await lecture.startRun(props.fileId);
+  } catch (error) {
+    feedback.show("error", error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -143,8 +158,37 @@ async function handlePolish(mode: "restart" | "resume") {
 
       <div class="space-y-1 px-4 pt-3 text-sm empty:hidden">
         <template v-if="missingCount > 0 && activeTab === 'raw'">
-          <p class="text-warning">{{ $t("forkLecture.transcriptIncomplete", { count: missingCount }) }}</p>
-          <p v-if="file.isRestored" class="text-xs text-muted-foreground">{{ $t("forkLecture.restoredMissingHint") }}</p>
+          <div v-if="isTranscribingThis" class="flex flex-wrap items-center justify-between gap-2">
+            <p class="flex items-center gap-2 text-muted-foreground tabular-nums">
+              <Loader2 class="h-4 w-4 animate-spin" aria-hidden="true" />
+              {{ lecture.runState?.phase === "restore"
+                ? $t("forkLecture.statusRestoringNoTotal")
+                : $t("forkLecture.transcribing", { done: progress.done, total: progress.total }) }}
+            </p>
+            <Button variant="outline" size="sm" @click="lecture.stop()">
+              <Square class="mr-1 h-4 w-4" />{{ $t("forkLecture.stop") }}
+            </Button>
+          </div>
+          <template v-else>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-warning">{{ $t("forkLecture.transcriptIncomplete", { count: missingCount }) }}</p>
+              <Button
+                size="sm"
+                :disabled="lecture.isRunning || lecture.isDecoding || lecture.sttModelId === ''"
+                data-testid="lecture-resend"
+                @click="handleResend"
+              >
+                <RotateCcw class="mr-1 h-4 w-4" />
+                {{ $t("forkLecture.resendMissing", { count: missingCount, amount: money(resendCost) }) }}
+              </Button>
+            </div>
+            <p v-if="file.isRestored" class="text-xs break-all text-muted-foreground">
+              {{ $t("forkLecture.resendHint", { path: file.sourcePath }) }}
+            </p>
+            <p v-if="file.prepareError || file.transcribeError" role="alert" class="break-all text-destructive">
+              {{ file.prepareError || file.transcribeError }}
+            </p>
+          </template>
           <p v-if="lastFailure" class="text-xs break-all text-muted-foreground select-text">
             {{ $t("forkLecture.errorDetail", { detail: lastFailure }) }}
           </p>

@@ -118,6 +118,23 @@ function preparedJob(job = "job1"): LecturePrepared {
   };
 }
 
+/** 沒給 ranges 就照安靜處切；有給就照範圍切成 again 資料夾裡的 WAV（重開 App 後接續） */
+function prepareLikeRust(args: Record<string, unknown>): LecturePrepared {
+  const job = jobNameOf(String(args.sourcePath));
+  const ranges = args.ranges as { startMs: number; endMs: number }[] | null;
+  if (!ranges) return preparedJob(job);
+  return {
+    ...preparedJob(job),
+    jobId: `${job}-again`,
+    chunks: ranges.map((range, index) => ({
+      index,
+      filePath: `/jobs/${job}-again/chunk-00${index}.wav`,
+      ...range,
+      isSilent: false,
+    })),
+  };
+}
+
 /** 來源檔 /x/b.m4a → job「b」 */
 function jobNameOf(sourcePath: string): string {
   return sourcePath.split("/").pop()!.replace(/\.[^.]+$/, "") || "job1";
@@ -137,7 +154,7 @@ function transcription(rawText: string) {
 /** retranscribe_from_file 依檔名回傳文字；其他指令照 handlers */
 function routeInvoke(textByFile: Record<string, string | (() => unknown)>, handlers: Record<string, (args: never) => unknown> = {}) {
   invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-    if (command === "fork_lecture_prepare") return preparedJob(jobNameOf(String(args.sourcePath)));
+    if (command === "fork_lecture_prepare") return prepareLikeRust(args);
     if (command === "retranscribe_from_file") {
       const entry = textByFile[String(args.filePath)];
       if (typeof entry === "function") return entry();
@@ -977,7 +994,8 @@ describe("forkLectureSaved", () => {
     durationMs: 13 * MINUTE,
     isTruncated: false,
     parts: [
-      { startMs: 0, endMs: 6 * MINUTE, status: "done", text: "第一段。", isFromPreview: false, errorMessage: "", errorDetail: "" },
+      { startMs: 0, endMs: 6 * MINUTE, status: "done", text: "第一段。", isFromPreview: false, errorMessage: "", errorDetail: "", previewTexts: [] },
+      { startMs: 6 * MINUTE, endMs: 13 * MINUTE, status: "queued", text: "", isFromPreview: false, errorMessage: "", errorDetail: "", previewTexts: [{ sttModelId: "m", text: "試聽" }] },
     ],
     segments: [],
     spent: { stt: 0.01, polish: 0, hasUnknownPrice: false, requestsWithoutUsage: 0 },
@@ -987,18 +1005,28 @@ describe("forkLectureSaved", () => {
     expect(parseSavedLecture(JSON.stringify(valid))).toEqual(valid);
   });
 
+  it("reads a file saved by the first version, which had no unfinished parts", () => {
+    const { previewTexts: _unused, ...oldPart } = valid.parts[0];
+    const old = { ...valid, version: 1, parts: [oldPart, { ...oldPart, status: "failed", text: "" }] };
+    const parsed = parseSavedLecture(JSON.stringify(old))!;
+    expect(parsed.version).toBe(SAVED_LECTURE_VERSION);
+    expect(parsed.parts.map((part) => part.status)).toEqual(["done", "failed"]);
+    expect(parsed.parts[0].previewTexts).toEqual([]);
+  });
+
   it("refuses broken JSON, another version, a part without text, an unknown status and an empty transcript", () => {
     expect(parseSavedLecture("{")).toBeNull();
     expect(parseSavedLecture(JSON.stringify({ ...valid, version: 99 }))).toBeNull();
     expect(parseSavedLecture(JSON.stringify({ ...valid, parts: [{ ...valid.parts[0], text: undefined }] }))).toBeNull();
-    expect(parseSavedLecture(JSON.stringify({ ...valid, parts: [{ ...valid.parts[0], status: "queued" }] }))).toBeNull();
+    expect(parseSavedLecture(JSON.stringify({ ...valid, parts: [{ ...valid.parts[0], status: "running" }] }))).toBeNull();
+    expect(parseSavedLecture(JSON.stringify({ ...valid, parts: [{ ...valid.parts[0], previewTexts: undefined }] }))).toBeNull();
     expect(parseSavedLecture(JSON.stringify({ ...valid, parts: [] }))).toBeNull();
     expect(parseSavedLecture(JSON.stringify({ ...valid, spent: null }))).toBeNull();
   });
 });
 
 describe("useForkLectureStore: saved results", () => {
-  it("saves a file when it is fully transcribed, and again with the cleanup when the cleanup finishes", async () => {
+  it("ends with the whole transcript and the finished cleanup in one saved file", async () => {
     const disk = fakeDisk();
     routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" }, disk.handlers);
     enhanceTextMock.mockImplementation(async () => ({ text: "整理好的第一段。第三段。", usage: null }));
@@ -1010,7 +1038,6 @@ describe("useForkLectureStore: saved results", () => {
     await store.startRun();
 
     const saveList = commandCalls("fork_lecture_save_result");
-    expect(saveList).toHaveLength(2);
     expect(new Set(saveList.map(([, args]) => args.id))).toEqual(new Set([file.saved!.id]));
     const saved = parseSavedLecture(disk.files.get(file.saved!.id)!)!;
     expect(saved).toMatchObject({ sourcePath: "/Users/me/job1.m4a", name: "job1.m4a", durationMs: 13 * MINUTE });
@@ -1019,37 +1046,7 @@ describe("useForkLectureStore: saved results", () => {
     expect(store.storageError).toBe("");
   });
 
-  it("does not save a file that stopped halfway, or a file with only a preview", async () => {
-    const disk = fakeDisk();
-    // 5 段：第 1 段金鑰錯讓整批停下，後面的段還在排隊
-    const chunks = Array.from({ length: 5 }, (_, index) => ({
-      index,
-      filePath: `/jobs/long/chunk-${index}.wav`,
-      startMs: index * 6 * MINUTE,
-      endMs: (index + 1) * 6 * MINUTE,
-      isSilent: false,
-    }));
-    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-      if (command === "fork_lecture_prepare") {
-        return { jobId: "long", durationMs: 30 * MINUTE, decoder: "symphonia", isTruncated: false, chunks };
-      }
-      if (command === "retranscribe_from_file") {
-        if (args.filePath === "/jobs/long/chunk-0.wav") throw "Groq API returned error (401): invalid key";
-        return transcription("一段。");
-      }
-      const handler = (disk.handlers as Record<string, (input: never) => unknown>)[command];
-      return handler?.(args as never);
-    });
-    const store = useForkLectureStore();
-    store.initModels();
-    const file = await addOne(store, "/long.m4a");
-    await store.startRun();
-    expect(file.parts.some((part) => part.status === "queued")).toBe(true);
-    expect(commandCalls("fork_lecture_save_result")).toHaveLength(0);
-    expect(file.saved).toBeNull();
-  });
-
-  it("brings saved files back after a restart: view, export and clean up again, but never transcribe again", async () => {
+  it("brings saved files back after a restart: view, export and clean up again; a finished file does not join the next run", async () => {
     const disk = fakeDisk();
     routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" }, disk.handlers);
     const first = useForkLectureStore();
@@ -1085,23 +1082,6 @@ describe("useForkLectureStore: saved results", () => {
     const again = await restart();
     expect(isPolishFinished(again.fileList[0])).toBe(true);
     expect(polishedTranscriptOf(again.fileList[0])).toBe("整理好的第一段。第三段。");
-  });
-
-  it("does not count a restored file's failed part as something to resend", async () => {
-    const disk = fakeDisk();
-    routeInvoke({ "/jobs/job1/chunk-000.wav": "第一段。", "/jobs/job1/chunk-002.wav": "第三段。" }, disk.handlers);
-    const first = useForkLectureStore();
-    first.initModels();
-    const original = await addOne(first);
-    await first.startRun();
-    const saved = JSON.parse(disk.files.get(original.saved!.id)!);
-    saved.parts[2] = { ...saved.parts[2], status: "failed", text: "" };
-    disk.files.set(saved.id, JSON.stringify(saved));
-
-    const store = await restart();
-    expect(fileProgress(store.fileList[0]).failed).toBe(1);
-    expect(store.failedPartCount).toBe(0);
-    expect(store.estimate.fileCount).toBe(0);
   });
 
   it("deletes the saved result when a file is removed, and every saved result when all are cleared", async () => {
@@ -1170,5 +1150,270 @@ describe("useForkLectureStore: saved results", () => {
     await store.loadSavedResults();
     expect(store.fileList).toHaveLength(1);
     expect(store.fileList[0].isRestored).toBe(false);
+  });
+});
+
+// ── 中斷後接續：已經付錢的段都存著，只送還沒轉好的 ──
+
+describe("useForkLectureStore: resume", () => {
+  const FIRST = "/jobs/job1/chunk-000.wav";
+  const LAST = "/jobs/job1/chunk-002.wav";
+  const AGAIN = "/jobs/job1-again/chunk-000.wav";
+  const never = () => new Promise(() => {});
+
+  function onDisk(disk: ReturnType<typeof fakeDisk>) {
+    expect(disk.files.size).toBe(1);
+    return parseSavedLecture([...disk.files.values()][0])!;
+  }
+  function sentFiles(): string[] {
+    return commandCalls("retranscribe_from_file").map(([, args]) => args.filePath);
+  }
+  async function startStore() {
+    const store = useForkLectureStore();
+    store.initModels();
+    return store;
+  }
+
+  it("saves each part when its text arrives, while other parts are still being sent", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ [FIRST]: "第一段。", [LAST]: never }, disk.handlers);
+    const store = await startStore();
+    const file = await addOne(store);
+    void store.startRun();
+    await vi.waitFor(() => expect(disk.files.size).toBe(1));
+    const saved = onDisk(disk);
+    expect(saved.parts.map((part) => [part.status, part.text])).toEqual([["done", "第一段。"], ["skipped", ""], ["queued", ""]]);
+    expect(saved.spent.stt).toBeCloseTo(file.spent.stt);
+    expect(saved.spent.stt).toBeGreaterThan(0);
+  });
+
+  it("goes on after a crash: reads the recording again and sends only the missing part", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ [FIRST]: "第一段。", [LAST]: never }, disk.handlers);
+    const before = await startStore();
+    await addOne(before);
+    void before.startRun();
+    await vi.waitFor(() => expect(disk.files.size).toBe(1));
+
+    invokeMock.mockClear();
+    routeInvoke({ [AGAIN]: "第三段。" }, disk.handlers);
+    const store = await restart();
+    const file = store.fileList[0];
+    expect(rawTranscriptOf(file)).toContain("第一段。");
+    expect(store.estimate).toMatchObject({ fileCount: 1, durationMs: 6 * MINUTE });
+    const summary = await store.startRun();
+
+    expect(commandCalls("fork_lecture_prepare")).toEqual([
+      ["fork_lecture_prepare", expect.objectContaining({ sourcePath: "/Users/me/job1.m4a", ranges: [{ startMs: 7 * MINUTE, endMs: 13 * MINUTE }] })],
+    ]);
+    expect(sentFiles()).toEqual([AGAIN]);
+    expect(rawTranscriptOf(file)).toBe("第一段。\n\n第三段。");
+    expect(summary).toMatchObject({ fileCount: 1, doneCount: 1, failedPartCount: 0 });
+    expect(onDisk(disk).parts.map((part) => part.status)).toEqual(["done", "skipped", "done"]);
+    expect(store.estimate.fileCount).toBe(0);
+  });
+
+  it("goes on after a stop in the same session without reading the recording again", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ [FIRST]: "第一段。", [LAST]: () => { throw "Groq API returned error (401): invalid key"; } }, disk.handlers);
+    const store = await startStore();
+    await addOne(store);
+    await store.startRun();
+    expect(onDisk(disk).parts[0].status).toBe("done");
+
+    invokeMock.mockClear();
+    routeInvoke({ [LAST]: "第三段。" }, disk.handlers);
+    await store.startRun();
+    expect(commandCalls("fork_lecture_prepare")).toEqual([]);
+    expect(sentFiles()).toEqual([LAST]);
+  });
+
+  it("sends one failed part of a saved file again when asked, and does not put it into the next run by itself", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ [FIRST]: "第一段。", [LAST]: "第三段。" }, disk.handlers);
+    const first = await startStore();
+    await addOne(first);
+    await first.startRun();
+    const saved = JSON.parse([...disk.files.values()][0]);
+    saved.parts[2] = { ...saved.parts[2], status: "failed", text: "", errorMessage: "逾時" };
+    disk.files.set(saved.id, JSON.stringify(saved));
+
+    invokeMock.mockClear();
+    routeInvoke({ [AGAIN]: "補上的第三段。" }, disk.handlers);
+    const store = await restart();
+    const file = store.fileList[0];
+    expect(fileProgress(file).failed).toBe(1);
+    expect(store.failedPartCount).toBe(0);
+    expect(store.estimate.fileCount).toBe(0);
+    expect(store.resendEstimate(file.id)).toBeCloseTo(estimateSttCost([6 * MINUTE], 0.1)!);
+
+    await store.startRun(file.id);
+    expect(sentFiles()).toEqual([AGAIN]);
+    expect(rawTranscriptOf(file)).toBe("第一段。\n\n補上的第三段。");
+    expect(onDisk(disk).parts[2]).toMatchObject({ status: "done", text: "補上的第三段。" });
+  });
+
+  it("sends nothing when the recording is gone or is another recording, and says so on that file", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ [FIRST]: "第一段。", [LAST]: never }, disk.handlers);
+    const before = await startStore();
+    await addOne(before);
+    void before.startRun();
+    await vi.waitFor(() => expect(disk.files.size).toBe(1));
+
+    for (const [prepare, expected] of [
+      [() => { throw "LECTURE_NOT_FOUND: gone"; }, "/Users/me/job1.m4a"],
+      [(args: Record<string, unknown>) => ({ ...prepareLikeRust(args), durationMs: 9 * MINUTE }), "不一樣"],
+    ] as const) {
+      invokeMock.mockReset();
+      routeInvoke({}, disk.handlers);
+      const route = invokeMock.getMockImplementation()!;
+      invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) =>
+        command === "fork_lecture_prepare" ? prepare(args) : route(command, args),
+      );
+      const store = await restart();
+      const summary = await store.startRun();
+      expect(sentFiles()).toEqual([]);
+      expect(store.fileList[0].prepareError).toContain(expected);
+      expect(summary).toMatchObject({ fileCount: 1, doneCount: 0 });
+      expect(onDisk(disk).parts.map((part) => part.status)).toEqual(["done", "skipped", "queued"]);
+      expect(store.isRunning).toBe(false);
+    }
+  });
+
+  it("keeps the text of a preview over a restart, so the full run does not pay for it again", async () => {
+    const disk = fakeDisk();
+    const cut = {
+      first: { index: 0, filePath: "/jobs/job1/chunk-000a.wav", startMs: 0, endMs: 3 * MINUTE, isSilent: false },
+      second: { index: 1, filePath: "/jobs/job1/chunk-000b.wav", startMs: 3 * MINUTE, endMs: 6 * MINUTE, isSilent: false },
+    };
+    routeInvoke({ "/jobs/job1/chunk-000a.wav": "預覽過的開頭。" }, { ...disk.handlers, fork_lecture_split_chunk: () => cut });
+    const before = await startStore();
+    const original = await addOne(before);
+    before.setPreviewRange(original.id, 0, 3 * MINUTE);
+    await before.runPreview(original.id);
+    const spent = original.spent.stt;
+    expect(spent).toBeGreaterThan(0);
+
+    invokeMock.mockClear();
+    routeInvoke({ [AGAIN]: "接著。", "/jobs/job1-again/chunk-001.wav": "第三段。" }, disk.handlers);
+    const store = await restart();
+    const file = store.fileList[0];
+    expect(file.spent.stt).toBeCloseTo(spent);
+    expect(store.estimate.reusedMs).toBe(3 * MINUTE);
+    // 同一段再預覽一次也不用再付語音的錢
+    store.setPreviewRange(file.id, 0, 3 * MINUTE);
+    expect(store.previewEstimate(file.id).cost).toBe(0);
+    await store.startRun();
+    expect(sentFiles()).toEqual([AGAIN, "/jobs/job1-again/chunk-001.wav"]);
+    expect(rawTranscriptOf(file)).toBe("預覽過的開頭。\n\n接著。\n\n第三段。");
+  });
+
+  it("keeps the parts of a preview that was stopped", async () => {
+    const disk = fakeDisk();
+    let store: ReturnType<typeof useForkLectureStore>;
+    routeInvoke({ [FIRST]: () => { store.stop(); return transcription("停止時才回來。"); } }, disk.handlers);
+    store = await startStore();
+    const file = await addOne(store);
+    store.setPreviewRange(file.id, 0, 6 * MINUTE);
+    expect(await store.runPreview(file.id)).toBeNull();
+    expect(onDisk(disk).parts[0].previewTexts).toEqual([{ sttModelId: MAI, text: "停止時才回來。" }]);
+    expect(store.estimate.reusedMs).toBe(6 * MINUTE);
+  });
+
+  it("goes on with a cleanup that was interrupted, and pays only for the segments that are not done", async () => {
+    const disk = fakeDisk();
+    const long = (name: string) => `${name}${"很長的一段課程內容。".repeat(100)}`;
+    routeInvoke({ [FIRST]: long("甲"), [LAST]: long("乙") }, disk.handlers);
+    let calls = 0;
+    enhanceTextMock.mockImplementation(async (input: string) => {
+      calls += 1;
+      if (calls > 1) return never();
+      return { text: input.match(/<transcript>([\s\S]*)<\/transcript>/)?.[1].trim() ?? input, usage: null };
+    });
+    const before = await startStore();
+    before.setPolishEnabled(true);
+    before.setLlmModel(HAIKU);
+    await addOne(before);
+    void before.startRun();
+    await vi.waitFor(() => expect(onDisk(disk).segments.some((segment) => segment.status === "done")).toBe(true));
+    const total = onDisk(disk).segments.length;
+    expect(total).toBeGreaterThan(1);
+
+    enhanceTextMock.mockReset().mockImplementation(async (input: string) => ({
+      text: input.match(/<transcript>([\s\S]*)<\/transcript>/)?.[1].trim() ?? input,
+      usage: null,
+    }));
+    invokeMock.mockClear();
+    const store = await restart();
+    expect(store.estimate.fileCount).toBe(1);
+    await store.startRun();
+    expect(commandCalls("fork_lecture_prepare")).toEqual([]);
+    expect(sentFiles()).toEqual([]);
+    expect(enhanceTextMock).toHaveBeenCalledTimes(total - 1);
+    expect(isPolishFinished(store.fileList[0])).toBe(true);
+    expect(onDisk(disk).segments.every((segment) => segment.status === "done")).toBe(true);
+  });
+
+  it("keeps the finished cleanup on disk until a new cleanup of the same text is finished", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ [FIRST]: "第一段。", [LAST]: "第三段。" }, disk.handlers);
+    enhanceTextMock.mockImplementation(async () => ({ text: "整理好的第一段。第三段。", usage: null }));
+    const store = await startStore();
+    store.setPolishEnabled(true);
+    store.setLlmModel(HAIKU);
+    const file = await addOne(store);
+    await store.startRun();
+    enhanceTextMock.mockImplementation(async () => { store.stop(); throw new Error("aborted"); });
+    await store.polishOne(file.id, "restart");
+    expect(isPolishFinished(file)).toBe(false);
+    expect(onDisk(disk).segments.map((segment) => segment.text)).toEqual(["整理好的第一段。第三段。"]);
+  });
+
+  it("writes one save at a time, and the last one holds everything", async () => {
+    const disk = fakeDisk();
+    let writing = 0;
+    let most = 0;
+    routeInvoke({ [FIRST]: "第一段。", [LAST]: "第三段。" }, {
+      ...disk.handlers,
+      fork_lecture_save_result: async (args: { id: string; contents: string }) => {
+        writing += 1;
+        most = Math.max(most, writing);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        disk.files.set(args.id, args.contents);
+        writing -= 1;
+      },
+    });
+    const store = await startStore();
+    await addOne(store);
+    await store.startRun();
+    expect(most).toBe(1);
+    expect(onDisk(disk).parts.map((part) => part.text)).toEqual(["第一段。", "", "第三段。"]);
+  });
+
+  it("stopAndWait waits for the parts that were already sent, and saves them", async () => {
+    const disk = fakeDisk();
+    let finish: (value: unknown) => void = () => {};
+    routeInvoke({ [FIRST]: "第一段。", [LAST]: () => new Promise((resolve) => { finish = resolve; }) }, disk.handlers);
+    const store = await startStore();
+    await addOne(store);
+    void store.startRun();
+    await vi.waitFor(() => expect(sentFiles()).toHaveLength(2));
+    let isSettled = false;
+    const waiting = store.stopAndWait().then(() => { isSettled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(isSettled).toBe(false);
+    finish(transcription("第三段。"));
+    await waiting;
+    expect(store.isRunning).toBe(false);
+    expect(onDisk(disk).parts.map((part) => part.status)).toEqual(["done", "skipped", "done"]);
+    await store.stopAndWait();
+  });
+
+  it("tells Rust which WAV folders are still in use when it reads another file", async () => {
+    routeInvoke({});
+    const store = await startStore();
+    await store.addFiles(["/a.m4a", "/b.m4a"]);
+    expect(commandCalls("fork_lecture_prepare").map(([, args]) => args.keepJobIds)).toEqual([[], ["a"]]);
   });
 });

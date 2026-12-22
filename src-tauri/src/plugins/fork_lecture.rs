@@ -7,13 +7,14 @@
 //! 解碼順序：symphonia（純 Rust，含 Opus）→ macOS 的 afconvert → ffmpeg（有安裝才用）。
 //! 前一個解碼器讀不了，才換下一個。
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::common::Tier;
@@ -62,6 +63,14 @@ pub struct LectureChunk {
     pub start_ms: u64,
     pub end_ms: u64,
     pub is_silent: bool,
+}
+
+/// 前端要接續的一段：存檔裡記的時間
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LectureRange {
+    pub start_ms: u64,
+    pub end_ms: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -284,6 +293,7 @@ fn write_chunk_file(
 }
 
 /// 收 16 kHz 單聲道樣本；累積到 max 就在 [min, max] 之間最安靜的地方切一段寫檔。
+/// 有給範圍（接續沒做完的檔案）就只寫那些範圍，其他的樣本丟掉。
 pub struct Chunker {
     dir: PathBuf,
     min_samples: usize,
@@ -291,6 +301,8 @@ pub struct Chunker {
     buffer: Vec<f32>,
     buffer_start: u64,
     chunks: Vec<LectureChunk>,
+    /// 還沒寫的範圍（樣本位置），依時間排
+    ranges: Option<VecDeque<(u64, u64)>>,
 }
 
 impl Chunker {
@@ -302,7 +314,32 @@ impl Chunker {
             buffer: Vec::new(),
             buffer_start: 0,
             chunks: Vec::new(),
+            ranges: None,
         }
+    }
+
+    /// 範圍要依時間排、不重疊，前端照順序對回自己的段
+    pub fn for_ranges(dir: PathBuf, range_list: &[LectureRange]) -> Result<Self, String> {
+        let is_ordered = range_list.iter().all(|range| range.start_ms < range.end_ms)
+            && range_list
+                .windows(2)
+                .all(|pair| pair[0].end_ms <= pair[1].start_ms);
+        if !is_ordered {
+            return Err(format!("{ERROR_FAILED}: the ranges are not in order"));
+        }
+        let mut chunker = Self::new(dir, 0, 0);
+        chunker.ranges = Some(
+            range_list
+                .iter()
+                .map(|range| {
+                    (
+                        ms_to_samples(range.start_ms) as u64,
+                        ms_to_samples(range.end_ms) as u64,
+                    )
+                })
+                .collect(),
+        );
+        Ok(chunker)
     }
 
     pub fn total_samples(&self) -> u64 {
@@ -311,6 +348,9 @@ impl Chunker {
 
     pub fn push(&mut self, samples: &[f32]) -> Result<(), String> {
         self.buffer.extend_from_slice(samples);
+        if self.ranges.is_some() {
+            return self.write_ranges(false);
+        }
         while self.buffer.len() >= self.max_samples {
             let cut = find_quiet_cut(&self.buffer, self.min_samples, self.max_samples).max(1);
             self.write(cut)?;
@@ -319,6 +359,10 @@ impl Chunker {
     }
 
     pub fn finish(mut self) -> Result<Vec<LectureChunk>, String> {
+        if self.ranges.is_some() {
+            self.write_ranges(true)?;
+            return Ok(self.chunks);
+        }
         if !self.buffer.is_empty() {
             let length = self.buffer.len();
             self.write(length)?;
@@ -326,13 +370,36 @@ impl Chunker {
         Ok(self.chunks)
     }
 
+    /// 寫出已經收齊的範圍，丟掉範圍外的樣本。音檔比較短時，最後會少幾段（前端當作換了音檔）
+    fn write_ranges(&mut self, at_end: bool) -> Result<(), String> {
+        while let Some((start, end)) = self.ranges.as_ref().and_then(|list| list.front().copied()) {
+            let skipped = (start.saturating_sub(self.buffer_start) as usize).min(self.buffer.len());
+            self.discard(skipped);
+            let is_complete = self.total_samples() >= end;
+            if self.buffer.is_empty() || self.buffer_start < start || !(is_complete || at_end) {
+                return Ok(());
+            }
+            let length = (end.min(self.total_samples()) - self.buffer_start) as usize;
+            self.write(length)?;
+            if let Some(list) = self.ranges.as_mut() {
+                list.pop_front();
+            }
+        }
+        self.discard(self.buffer.len());
+        Ok(())
+    }
+
+    fn discard(&mut self, length: usize) {
+        self.buffer.drain(..length);
+        self.buffer_start += length as u64;
+    }
+
     fn write(&mut self, length: usize) -> Result<(), String> {
         let index = self.chunks.len();
         let path = self.dir.join(format!("chunk-{index:03}.wav"));
         let chunk = write_chunk_file(&path, index, &self.buffer[..length], self.buffer_start)?;
         self.chunks.push(chunk);
-        self.buffer.drain(..length);
-        self.buffer_start += length as u64;
+        self.discard(length);
         Ok(())
     }
 }
@@ -601,8 +668,8 @@ fn new_job_id() -> String {
     format!("{nanos:x}")
 }
 
-/// 刪除 24 小時前的工作資料夾（錄音檔切出來的 WAV 很大，不留著）
-fn remove_old_jobs(root: &Path) {
+/// 刪除 24 小時前的工作資料夾（錄音檔切出來的 WAV 很大，不留著）；keep＝清單裡還在用的
+fn remove_old_jobs(root: &Path, keep: &[String]) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -613,7 +680,10 @@ fn remove_old_jobs(root: &Path) {
             .ok()
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age > OLD_JOB_AGE);
-        if is_old && entry.path().is_dir() {
+        let is_in_use = keep
+            .iter()
+            .any(|job_id| entry.file_name().to_str() == Some(job_id.as_str()));
+        if is_old && !is_in_use && entry.path().is_dir() {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -682,6 +752,7 @@ fn decode_into_chunks(
     decoder: Decoder,
     source: &Path,
     job_dir: &Path,
+    ranges: Option<&[LectureRange]>,
     report: &mut dyn FnMut(&'static str, u64, Option<u64>),
 ) -> Result<DecodeOutcome, PrepareError> {
     let input = match decoder {
@@ -702,10 +773,13 @@ fn decode_into_chunks(
     };
     let total_cell = std::cell::Cell::new(None::<u64>);
     let mut on_progress = |processed_ms: u64| report("decoding", processed_ms, total_cell.get());
-    let mut pipeline = Pipeline::new(
-        Chunker::new(job_dir.to_path_buf(), MIN_CHUNK_SAMPLES, MAX_CHUNK_SAMPLES),
-        &mut on_progress,
-    );
+    let chunker = match ranges {
+        Some(range_list) => {
+            Chunker::for_ranges(job_dir.to_path_buf(), range_list).map_err(PrepareError::Failed)?
+        }
+        None => Chunker::new(job_dir.to_path_buf(), MIN_CHUNK_SAMPLES, MAX_CHUNK_SAMPLES),
+    };
+    let mut pipeline = Pipeline::new(chunker, &mut on_progress);
     let mut on_total = |total: Option<u64>| total_cell.set(total);
     let decoded = decode_with_symphonia(&input, &mut pipeline, &mut on_total);
     let is_truncated = decoded?;
@@ -725,19 +799,21 @@ fn prepare_blocking(
     source: PathBuf,
     root: PathBuf,
     job_id: String,
+    ranges: Option<&[LectureRange]>,
+    keep_job_ids: &[String],
     report: &mut dyn FnMut(&'static str, u64, Option<u64>),
 ) -> Result<LecturePrepared, String> {
     if !source.is_file() {
         return Err(format!("{ERROR_NOT_FOUND}: {}", source.display()));
     }
     std::fs::create_dir_all(&root).map_err(|e| format!("{ERROR_FAILED}: {e}"))?;
-    remove_old_jobs(&root);
+    remove_old_jobs(&root, keep_job_ids);
     let job_dir = root.join(&job_id);
     std::fs::create_dir_all(&job_dir).map_err(|e| format!("{ERROR_FAILED}: {e}"))?;
 
     let mut reasons: Vec<String> = Vec::new();
     for decoder in Decoder::all() {
-        match decode_into_chunks(decoder, &source, &job_dir, report) {
+        match decode_into_chunks(decoder, &source, &job_dir, ranges, report) {
             Ok(outcome) => {
                 if outcome.duration_ms == 0 {
                     let _ = std::fs::remove_dir_all(&job_dir);
@@ -825,6 +901,8 @@ fn split_chunk_file(path: &Path, near_ms: Option<u64>) -> Result<LectureSplit, S
 pub async fn fork_lecture_prepare<R: Runtime>(
     app: AppHandle<R>,
     source_path: String,
+    ranges: Option<Vec<LectureRange>>,
+    keep_job_ids: Option<Vec<String>>,
 ) -> Result<LecturePrepared, String> {
     let root = jobs_root(&app)?;
     let job_id = new_job_id();
@@ -843,7 +921,14 @@ pub async fn fork_lecture_prepare<R: Runtime>(
                 },
             );
         };
-        prepare_blocking(PathBuf::from(source_path), root, job_id, &mut report)
+        prepare_blocking(
+            PathBuf::from(source_path),
+            root,
+            job_id,
+            ranges.as_deref(),
+            &keep_job_ids.unwrap_or_default(),
+            &mut report,
+        )
     })
     .await
     .map_err(|e| format!("{ERROR_FAILED}: {e}"))?
@@ -1025,6 +1110,83 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// 每秒一個不同的音量，切出來的 WAV 才看得出是哪一秒
+    fn numbered_seconds(seconds: usize) -> Vec<f32> {
+        (0..seconds * 16_000)
+            .map(|i| 0.01 * (i / 16_000 + 1) as f32 * if i % 2 == 0 { 1.0 } else { -1.0 })
+            .collect()
+    }
+
+    #[test]
+    fn ranges_cut_only_the_requested_times() {
+        let dir = temp_dir("ranges");
+        let range_list = [
+            LectureRange { start_ms: 2_000, end_ms: 5_000 },
+            LectureRange { start_ms: 5_000, end_ms: 6_000 },
+            LectureRange { start_ms: 8_500, end_ms: 10_000 },
+        ];
+        // 一次推的長度不影響結果
+        for piece in [700, 160_000] {
+            let mut chunker = Chunker::for_ranges(dir.clone(), &range_list).unwrap();
+            for part in numbered_seconds(10).chunks(piece) {
+                chunker.push(part).unwrap();
+            }
+            assert_eq!(chunker.total_samples(), 160_000);
+            let chunks = chunker.finish().unwrap();
+            let times: Vec<_> = chunks.iter().map(|c| (c.start_ms, c.end_ms)).collect();
+            assert_eq!(times, [(2_000, 5_000), (5_000, 6_000), (8_500, 10_000)]);
+            // 第一段＝第 3～5 秒（音量 0.03～0.05），放大後的比例不變
+            let samples = read_wav_as_f32(Path::new(&chunks[0].file_path)).unwrap();
+            assert_eq!(samples.len(), 48_000);
+            assert!((samples[0] / samples[47_998] - 0.6).abs() < 0.01);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ranges_past_the_end_are_missing_and_unordered_ranges_are_refused() {
+        let dir = temp_dir("ranges-short");
+        let inside = LectureRange { start_ms: 1_000, end_ms: 2_000 };
+        let past_end = LectureRange { start_ms: 5_000, end_ms: 6_000 };
+        let mut chunker = Chunker::for_ranges(dir.clone(), &[inside, past_end]).unwrap();
+        chunker.push(&numbered_seconds(3)).unwrap();
+        assert_eq!(chunker.finish().unwrap().len(), 1);
+        assert!(Chunker::for_ranges(dir.clone(), &[past_end, inside]).is_err());
+        assert!(Chunker::for_ranges(dir.clone(), &[LectureRange { start_ms: 5, end_ms: 5 }]).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn old_job_folders_go_except_the_ones_in_use() {
+        let root = temp_dir("old-jobs");
+        let long_ago = SystemTime::now() - OLD_JOB_AGE - Duration::from_secs(60);
+        for name in ["old", "used", "new"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        for name in ["old", "used"] {
+            let dir = std::fs::File::open(root.join(name)).unwrap();
+            dir.set_modified(long_ago).unwrap();
+        }
+        remove_old_jobs(&root, &["used".to_string()]);
+        assert!(!root.join("old").exists());
+        assert!(root.join("used").exists() && root.join("new").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prepare_with_ranges_reads_a_real_file_again() {
+        let root = temp_dir("prepare-ranges");
+        let mut report = |_: &'static str, _: u64, _: Option<u64>| {};
+        let whole = prepare_blocking(fixture("tone.m4a"), root.clone(), "a".into(), None, &[], &mut report).unwrap();
+        let range = LectureRange { start_ms: 0, end_ms: whole.duration_ms };
+        let again =
+            prepare_blocking(fixture("tone.m4a"), root.clone(), "b".into(), Some(&[range]), &[], &mut report).unwrap();
+        assert_eq!(again.duration_ms, whole.duration_ms);
+        assert_eq!(again.chunks.len(), 1);
+        assert_eq!((again.chunks[0].start_ms, again.chunks[0].end_ms), (0, whole.duration_ms));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn silent_and_tiny_chunks_are_not_written() {
         let dir = temp_dir("silent");
@@ -1149,7 +1311,7 @@ mod tests {
         ] {
             let dir = temp_dir("decode");
             let mut report = |_: &'static str, _: u64, _: Option<u64>| {};
-            let outcome = decode_into_chunks(Decoder::Symphonia, &fixture(name), &dir, &mut report)
+            let outcome = decode_into_chunks(Decoder::Symphonia, &fixture(name), &dir, None, &mut report)
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert!(
                 (1_900..=2_150).contains(&outcome.duration_ms),
@@ -1172,7 +1334,7 @@ mod tests {
         bytes.extend(std::iter::repeat_n(0xAB_u8, 4_000));
         std::fs::write(&damaged, bytes).unwrap();
         let mut report = |_: &'static str, _: u64, _: Option<u64>| {};
-        let outcome = decode_into_chunks(Decoder::Symphonia, &damaged, &dir, &mut report).unwrap();
+        let outcome = decode_into_chunks(Decoder::Symphonia, &damaged, &dir, None, &mut report).unwrap();
         assert!(outcome.duration_ms > 500, "{} ms", outcome.duration_ms);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1183,7 +1345,7 @@ mod tests {
         let source = dir.join("notes.m4a");
         std::fs::write(&source, "這不是音檔".repeat(200)).unwrap();
         let mut report = |_: &'static str, _: u64, _: Option<u64>| {};
-        let result = decode_into_chunks(Decoder::Symphonia, &source, &dir, &mut report);
+        let result = decode_into_chunks(Decoder::Symphonia, &source, &dir, None, &mut report);
         assert!(matches!(result, Err(PrepareError::Unsupported(_))));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1192,7 +1354,7 @@ mod tests {
     fn prepare_reports_a_missing_file() {
         let root = temp_dir("missing");
         let mut report = |_: &'static str, _: u64, _: Option<u64>| {};
-        let error = prepare_blocking(root.join("none.m4a"), root.clone(), "job".into(), &mut report).unwrap_err();
+        let error = prepare_blocking(root.join("none.m4a"), root.clone(), "job".into(), None, &[], &mut report).unwrap_err();
         assert!(error.starts_with(ERROR_NOT_FOUND));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1203,7 +1365,7 @@ mod tests {
         let source = root.join("notes.txt");
         std::fs::write(&source, "plain text, not audio ".repeat(100)).unwrap();
         let mut report = |_: &'static str, _: u64, _: Option<u64>| {};
-        let error = prepare_blocking(source, root.clone(), "job".into(), &mut report).unwrap_err();
+        let error = prepare_blocking(source, root.clone(), "job".into(), None, &[], &mut report).unwrap_err();
         assert!(error.starts_with(ERROR_UNSUPPORTED), "{error}");
         assert!(!root.join("job").exists());
         std::fs::remove_dir_all(root).unwrap();
@@ -1217,7 +1379,7 @@ mod tests {
         let root = temp_dir("long");
         let started = Instant::now();
         let mut report = |_: &'static str, _: u64, _: Option<u64>| {};
-        let prepared = prepare_blocking(source, root.clone(), "job".into(), &mut report).unwrap();
+        let prepared = prepare_blocking(source, root.clone(), "job".into(), None, &[], &mut report).unwrap();
         println!(
             "decoder={} duration={} ms chunks={} truncated={} in {:?}",
             prepared.decoder,
@@ -1247,7 +1409,7 @@ mod tests {
     fn afconvert_reads_a_file_and_the_pipeline_chunks_it() {
         let dir = temp_dir("afconvert");
         let mut report = |_: &'static str, _: u64, _: Option<u64>| {};
-        let outcome = decode_into_chunks(Decoder::Afconvert, &fixture("tone.m4a"), &dir, &mut report).unwrap();
+        let outcome = decode_into_chunks(Decoder::Afconvert, &fixture("tone.m4a"), &dir, None, &mut report).unwrap();
         assert!((1_900..=2_150).contains(&outcome.duration_ms), "{} ms", outcome.duration_ms);
         assert!(!dir.join(CONVERTED_FILE_NAME).exists());
         std::fs::remove_dir_all(dir).unwrap();

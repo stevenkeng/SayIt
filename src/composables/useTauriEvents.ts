@@ -19,6 +19,8 @@ export const THEME_OS_CHANGED = "theme:os-changed" as const;
 
 // Fork：上課錄音檔解碼與切段的進度（plugins/fork_lecture.rs）
 export const LECTURE_PREPARE_PROGRESS = "lecture:prepare-progress" as const;
+// Fork：音檔還在轉錄時按了關閉（plugins/fork_exit_guard.rs）
+export const FORK_QUIT_REQUESTED = "fork:quit-requested" as const;
 
 export const HOTKEY_PRESSED = "hotkey:pressed" as const;
 export const HOTKEY_RELEASED = "hotkey:released" as const;

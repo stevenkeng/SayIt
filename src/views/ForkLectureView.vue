@@ -100,6 +100,9 @@ const runText = computed(() => {
   const state = lecture.runState;
   if (!state) return "";
   if (state.phase === "preview") return t("forkLecture.runPreviewing");
+  if (state.phase === "restore") {
+    return t("forkLecture.runRestoring", { number: state.fileNumber, total: state.fileCount });
+  }
   const file = lecture.findFile(state.fileId);
   if (!file) return "";
   const progress = state.phase === "polish" ? polishProgress(file) : fileProgress(file);
@@ -111,6 +114,13 @@ const runText = computed(() => {
   });
 });
 
+/** 接續之前再讀一次原本的音檔 */
+function restoringText(file: LectureFile): string {
+  const progress = file.prepareProgress;
+  if (!progress?.totalMs) return t("forkLecture.statusRestoringNoTotal");
+  const percent = Math.min(99, Math.floor((progress.processedMs / progress.totalMs) * 100));
+  return t("forkLecture.statusRestoring", { percent });
+}
 
 function rowStatus(file: LectureFile): RowStatus {
   if (file.status === "waiting") return { text: t("forkLecture.statusWaiting"), kind: "muted" };
@@ -128,6 +138,7 @@ function rowStatus(file: LectureFile): RowStatus {
   const state = lecture.runState;
   if (state?.fileId === file.id) {
     if (state.phase === "preview") return { text: t("forkLecture.statusPreviewing"), kind: "busy" };
+    if (state.phase === "restore") return { text: restoringText(file), kind: "busy" };
     const progress = state.phase === "polish" ? polishProgress(file) : fileProgress(file);
     const key = state.phase === "polish" ? "forkLecture.statusPolishing" : "forkLecture.statusTranscribing";
     return { text: t(key, { done: progress.done, total: progress.total }), kind: "busy" };
@@ -194,7 +205,7 @@ async function runBatch() {
     const summary = await lecture.startRun();
     if (!summary) return;
     wasStopped.value = summary.stopped;
-    if (!summary.stopped && !summary.fatalMessage && summary.failedPartCount === 0) {
+    if (!summary.stopped && !summary.fatalMessage && summary.doneCount === summary.fileCount) {
       feedback.show("success", t("forkLecture.runFinished", { count: summary.doneCount }));
     }
   });

@@ -1,11 +1,19 @@
 // Fork：音檔轉錄存到硬碟的格式（App 資料夾 lecture-results/<id>.json，Rust 只負責讀寫）。
-// 只存整份轉完的檔案：逐字稿、完成的潤稿與花費。不存試聽、切段 WAV 的路徑和跑到一半的進度。
+// 每轉好一段就存一次，跑到一半也存：重開 App 後只送還沒轉好的段，付過錢的不再付。
+// 切段的 WAV 不存（很大）：接續時再讀一次原本的音檔，照這裡記的時間切。
+// 第 1 版只有整份轉完的檔案；第 2 版多了 queued 的段與潤稿、每段的試聽文字。
 // 改格式時把 SAVED_LECTURE_VERSION 加一，並在 parseSavedLecture 讀舊版：使用者的舊存檔要讀得回來。
 
-export const SAVED_LECTURE_VERSION = 1;
+export const SAVED_LECTURE_VERSION = 2;
 
-export type SavedPartStatus = "done" | "skipped" | "failed";
-export type SavedSegmentStatus = "done" | "fallback";
+export type SavedPartStatus = "done" | "skipped" | "failed" | "queued";
+export type SavedSegmentStatus = "done" | "fallback" | "queued";
+
+/** 試聽時付過錢的文字：整批轉錄用同一個語音模型就直接沿用 */
+export interface SavedPreviewText {
+  sttModelId: string;
+  text: string;
+}
 
 export interface SavedLecturePart {
   startMs: number;
@@ -15,6 +23,7 @@ export interface SavedLecturePart {
   isFromPreview: boolean;
   errorMessage: string;
   errorDetail: string;
+  previewTexts: SavedPreviewText[];
 }
 
 export interface SavedLectureSegment {
@@ -41,13 +50,13 @@ export interface SavedLecture {
   durationMs: number;
   isTruncated: boolean;
   parts: SavedLecturePart[];
-  /** 潤稿沒完成就是空的 */
+  /** 還沒開始潤稿就是空的 */
   segments: SavedLectureSegment[];
   spent: SavedLectureSpend;
 }
 
-const PART_STATUS_LIST: readonly SavedPartStatus[] = ["done", "skipped", "failed"];
-const SEGMENT_STATUS_LIST: readonly SavedSegmentStatus[] = ["done", "fallback"];
+const PART_STATUS_LIST: readonly SavedPartStatus[] = ["done", "skipped", "failed", "queued"];
+const SEGMENT_STATUS_LIST: readonly SavedSegmentStatus[] = ["done", "fallback", "queued"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -65,13 +74,20 @@ function isBoolean(value: unknown): value is boolean {
   return typeof value === "boolean";
 }
 
+function parsePreviewText(value: unknown): SavedPreviewText | null {
+  if (!isRecord(value) || !isString(value.sttModelId) || !isString(value.text)) return null;
+  return { sttModelId: value.sttModelId, text: value.text };
+}
+
 function parsePart(value: unknown): SavedLecturePart | null {
   if (!isRecord(value)) return null;
   const { startMs, endMs, status, text, isFromPreview, errorMessage, errorDetail } = value;
   if (!isNumber(startMs) || !isNumber(endMs) || !isString(text)) return null;
   if (!isString(status) || !PART_STATUS_LIST.includes(status as SavedPartStatus)) return null;
   if (!isBoolean(isFromPreview) || !isString(errorMessage) || !isString(errorDetail)) return null;
-  return { startMs, endMs, status: status as SavedPartStatus, text, isFromPreview, errorMessage, errorDetail };
+  const previewTexts = parseList(value.previewTexts, parsePreviewText);
+  if (!previewTexts) return null;
+  return { startMs, endMs, status: status as SavedPartStatus, text, isFromPreview, errorMessage, errorDetail, previewTexts };
 }
 
 function parseSegment(value: unknown): SavedLectureSegment | null {
@@ -100,6 +116,11 @@ function parseList<T>(value: unknown, parseItem: (item: unknown) => T | null): T
   return list;
 }
 
+/** 第 1 版的段沒有 previewTexts：補上空的，其他欄位一樣 */
+function upgradePart(part: unknown): unknown {
+  return isRecord(part) ? { ...part, previewTexts: [] } : part;
+}
+
 /** 讀一個存檔；格式不對或版本不認得回傳 null（呼叫端跳過這個檔） */
 export function parseSavedLecture(json: string): SavedLecture | null {
   let value: unknown;
@@ -108,11 +129,12 @@ export function parseSavedLecture(json: string): SavedLecture | null {
   } catch {
     return null;
   }
-  if (!isRecord(value) || value.version !== SAVED_LECTURE_VERSION) return null;
+  if (!isRecord(value) || (value.version !== 1 && value.version !== SAVED_LECTURE_VERSION)) return null;
   const { id, savedAt, sourcePath, name, durationMs, isTruncated } = value;
   if (!isString(id) || id === "" || !isNumber(savedAt) || !isString(sourcePath) || !isString(name)) return null;
   if (!isNumber(durationMs) || !isBoolean(isTruncated)) return null;
-  const parts = parseList(value.parts, parsePart);
+  const savedParts = value.version === 1 && Array.isArray(value.parts) ? value.parts.map(upgradePart) : value.parts;
+  const parts = parseList(savedParts, parsePart);
   const segments = parseList(value.segments, parseSegment);
   const spent = parseSpend(value.spent);
   if (!parts || parts.length === 0 || !segments || !spent) return null;

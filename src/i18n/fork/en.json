@@ -107,7 +107,7 @@
     "close": "Close"
   },
   "forkLecture": {
-    "description": "Turn lecture recordings into transcripts, with an optional cleaned-up version. The settings below apply to all files. Finished results are saved on this computer and stay after the app restarts.",
+    "description": "Turns lecture recordings into transcripts, with an optional cleaned-up version. All files share the settings below. Each part is saved on this computer as soon as it is done. After a stop or a restart, press Transcribe to go on from where it stopped.",
     "addFiles": "Add files",
     "emptyTitle": "Choose lecture recordings",
     "emptyBody": "You can choose several files at once. Before you start, preview a short excerpt to check the quality.",
@@ -198,7 +198,7 @@
     "exported": "Saved: {path}",
     "exportSuffixRaw": "transcript",
     "exportSuffixPolished": "cleaned",
-    "transcriptIncomplete": "Parts not transcribed yet: {count}. The transcript has gaps. Resend the failed parts from the file list.",
+    "transcriptIncomplete": "{count} part(s) are not transcribed yet, so the transcript has gaps.",
     "polishing": "Cleaning: {done} / {total} segments",
     "polishResume": "Continue cleanup",
     "polishOffHint": "Turn on cleanup in the settings first.",
@@ -224,7 +224,9 @@
       "loadFailed": "Could not read the saved results: {detail}",
       "savedSkipped": "Saved results that could not be read and were skipped: {count}.",
       "saveFailed": "The result was not saved on this computer: {detail}. Export it before you quit the app.",
-      "deleteSavedFailed": "Could not delete the saved result: {detail}. The file may appear again after the app restarts."
+      "deleteSavedFailed": "Could not delete the saved result: {detail}. The file may appear again after the app restarts.",
+      "sourceMissing": "The original recording is not there: {path}. Put it back in that place and start again to go on.",
+      "sourceChanged": "The recording in this place is not the same as before: {path}. Put the original back to go on."
     },
     "nothingToRun": "Everything is transcribed. Add files to transcribe more, or open a result with View.",
     "resultMeta": "{duration}, spent {amount}",
@@ -245,6 +247,22 @@
     "clearSavedTitle": "Clear all?",
     "clearSavedBody": "The transcripts and cleaned-up texts of {count} saved files will be deleted from this computer. This cannot be undone. Use “Export all” first if you need them.",
     "confirmDelete": "Delete",
-    "restoredMissingHint": "This result was saved earlier, so its failed parts cannot be resent. To fill the gaps, remove the file and add it again (the whole file is transcribed and charged again)."
+    "statusRestoring": "Reading the recording again {percent}%",
+    "statusRestoringNoTotal": "Reading the recording again",
+    "runRestoring": "File {number}/{total}: reading the recording again to go on",
+    "resendMissing": "Send the {count} missing part(s) (about {amount})",
+    "transcribing": "Transcribing: {done} / {total} parts",
+    "resendHint": "This reads the original recording again: {path}. Finished parts are not sent again.",
+    "exit": {
+      "quitTitle": "Transcription is not finished. Quit?",
+      "updateTitle": "Transcription is not finished. Update now?",
+      "body": "The finished parts are saved. Before closing, SayIt waits for the parts it has already sent and saves them, so you do not pay twice. Next time, open Audio files and press Transcribe to go on.",
+      "keepGoing": "Keep transcribing",
+      "stopAndQuit": "Stop and quit",
+      "stopAndUpdate": "Stop and update",
+      "waitingTitle": "Saving…",
+      "waitingBody": "Waiting for the parts already sent, usually less than a minute. If you do not wait, you pay for them again next time.",
+      "now": "Do not wait"
+    }
   }
 }
