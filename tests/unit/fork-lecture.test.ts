@@ -1437,6 +1437,34 @@ describe("useForkLectureStore: resume", () => {
     await store.stopAndWait();
   });
 
+  it("does not read or send a file that was removed while the batch was at an earlier one", async () => {
+    const disk = fakeDisk();
+    routeInvoke({ "/jobs/a/chunk-000.wav": "甲一。", "/jobs/a/chunk-002.wav": never, "/jobs/b/chunk-000.wav": "乙一。" }, disk.handlers);
+    const before = await startStore();
+    await before.addFiles(["/x/a.m4a", "/x/b.m4a"]);
+    void before.startRun();
+    await vi.waitFor(() => expect(disk.files.size).toBe(1));
+    // 兩個檔案都做到一半：b 的存檔照 a 的改
+    const savedA = JSON.parse([...disk.files.values()][0]);
+    disk.files.set("saved-b", JSON.stringify({ ...savedA, id: "saved-b", savedAt: savedA.savedAt + 1, sourcePath: "/x/b.m4a", name: "b.m4a" }));
+
+    invokeMock.mockClear();
+    let finish: (value: unknown) => void = () => {};
+    routeInvoke({
+      "/jobs/a-again/chunk-000.wav": () => new Promise((resolve) => { finish = resolve; }),
+      "/jobs/b-again/chunk-000.wav": "不該付錢的一段。",
+    }, disk.handlers);
+    const store = await restart();
+    const running = store.startRun();
+    await vi.waitFor(() => expect(sentFiles()).toHaveLength(1));
+    await store.removeFile(store.fileList[1].id);
+    finish(transcription("甲三。"));
+    await running;
+    expect(sentFiles()).toEqual(["/jobs/a-again/chunk-000.wav"]);
+    expect(commandCalls("fork_lecture_prepare")).toHaveLength(1);
+    expect(store.fileList.map((file) => file.name)).toEqual(["a.m4a"]);
+  });
+
   it("tells Rust which WAV folders are still in use when it reads another file", async () => {
     routeInvoke({});
     const store = await startStore();

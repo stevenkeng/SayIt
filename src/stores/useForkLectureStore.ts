@@ -1365,6 +1365,8 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
     try {
       for (const [index, file] of targetList.entries()) {
         if (run.stopped) break;
+        // 前面的檔案在跑時被移除了：不讀、不送，也沒有地方存
+        if (!findFile(file.id)) continue;
         runState.value = { fileId: file.id, phase: "transcribe", fileNumber: index + 1, fileCount: targetList.length };
         const willTranscribe = hasPendingParts(file) || reusablePreviewTexts(file, settings).size > 0;
         if (willTranscribe) {
