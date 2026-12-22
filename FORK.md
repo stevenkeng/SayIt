@@ -15,7 +15,8 @@ personal use and is not sent back to the upstream repository.
 | Crash reports | Sentry | None: release builds refuse a Sentry DSN |
 | Updates | Releases of the upstream repository | Releases of this repository |
 | Issue links | Upstream issues | Issues of this repository |
-| Audio files | None | Transcribe long recordings (lectures) in parts, with an optional cleanup and the cost before and after. A fully transcribed file is saved in the app's data folder (`lecture-results/`, one JSON per file) and comes back after a restart; a file stopped halfway is not saved. "Remove" and "Clear all" ask before they delete a saved result |
+| Audio files | None | Transcribe long recordings (lectures) in parts, with an optional cleanup and the cost before and after. Each part is saved in the app's data folder (`lecture-results/`, one JSON per file) as soon as its text arrives. After a stop, a crash or an update, "Transcribe" goes on from there: the app reads the original recording again and sends only the missing parts. "View" on a saved file can send its failed parts again. Quitting or updating during a transcription asks first, then waits for the parts already sent. "Remove" and "Clear all" ask before they delete a saved result |
+| Escape during a transcription | The recording stays on disk, but History does not show it | History keeps a failed record with the recording (and the text, when it was ready), so it can be transcribed again |
 | Sync to phone | The phone apps of the upstream project | The same page. The phone apps are upstream's: they get only the Groq, OpenAI, Anthropic and Gemini keys, and they do not know the fork's models (OpenRouter, Deepgram, Claude Opus and Sonnet 5 and 5.5) |
 | History | One record at a time | Select many records (⌘-click, ⇧-click, ⇧↑↓, ⌘A), then "Compare models…": runs several speech or cleanup models on the same records, shows the results side by side without names, and changes a record only when you press "Use this" |
 
@@ -53,7 +54,7 @@ commit 854c7ba, if a test needs reference texts or a custom prompt file.
 
 ```sh
 git fetch upstream
-git merge upstream/main         # resolve conflicts; fork code is marked "Fork："
+git merge vX.Y.Z                # the upstream release tag; resolve conflicts; fork code is marked "Fork："
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"   # the sync test runs rustc
 pnpm test && (cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings && cargo test)
 git push origin main
@@ -64,6 +65,15 @@ app.
 
 Merge, do not rebase. The release tags (`v0.22.0-fork.1` and later) are on the history of `main`,
 and a rebase needs a force-push that takes them off it.
+
+Merge an upstream release tag (`git merge v0.24.0`), not every commit. Skip a release that has
+only phone work.
+
+The fork's strings and models are in files of their own, so the upstream files do not conflict:
+
+- `src/i18n/fork/<locale>.json`: the fork's strings. `src/i18n/index.ts` merges them over
+  `src/i18n/locales/`. Do not add a fork string to `locales/`.
+- `src/lib/forkModels.ts`: the fork's models and prices. `modelRegistry.ts` appends them.
 
 Look for upstream code that names the app "SayIt" or the bundle id. For example, upstream's move
 to the native login item (v0.23.0) looked for `~/Library/LaunchAgents/SayIt.plist`; the fork's
@@ -86,8 +96,9 @@ gives a release with the fork values.
 ## Release
 
 On the Mac mini: `scripts/release-fork.sh X.Y.Z-fork.N "notes"`. Use the upstream version for
-X.Y.Z and count N up from 1 for each fork release of that version. The script builds, signs and
-checks the bundle, then commits the version, tags, and publishes the release with `latest.json`
+X.Y.Z and count N up from 1 for each fork release of that version. The script first runs the type
+check, `pnpm test`, clippy and `cargo test`, and stops when one fails. Then it builds, signs and
+checks the bundle, commits the version, tags, and publishes the release with `latest.json`
 for the updater.
 
 Before it publishes, the script stops when one of these is wrong:

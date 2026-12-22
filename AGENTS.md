@@ -23,6 +23,6 @@ A personal fork of chenjackle45/SayIt: a speech-to-text desktop app (Tauri 2, Vu
 
 - The repo is public: no keys, no user data, no private paths of other projects.
 - `gh` uses the upstream repo by default here. Add `-R stevenkeng/SayIt`, or a command reads or writes the author's issues, pull requests and runs.
-- Sync with `git merge upstream/main`, never with a rebase (`FORK.md`, "Sync with upstream").
-- Mark a fork edit in an upstream file with "Fork：". Fork-only UI goes in `src/components/fork/`.
+- Sync with a merge of the upstream release tag, never with a rebase (`FORK.md`, "Sync with upstream").
+- Mark a fork edit in an upstream file with "Fork：". Fork-only UI goes in `src/components/fork/`, fork strings in `src/i18n/fork/`, fork models in `src/lib/forkModels.ts`.
 - `tests/unit/fork-identity.test.ts` guards the bundle ID, the name, the updater URL and key, and the keychain names. Keep the fork's values.
