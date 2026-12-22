@@ -45,6 +45,23 @@ describe("fork 身分與自動更新", () => {
     expect(keychain).toContain(`const SYNC_SERVICE: &str = "${FORK_IDENTIFIER}.sync";`);
   });
 
+  it("發版腳本先跑過所有檢查，才改版本、打包和發佈", () => {
+    const script = readFileSync("scripts/release-fork.sh", "utf8");
+    const versionChange = script.indexOf('data["version"] = version');
+    expect(versionChange).toBeGreaterThan(0);
+    for (const check of [
+      "pnpm exec vue-tsc --noEmit",
+      "pnpm test",
+      "cargo clippy --workspace --all-targets -- -D warnings",
+      "cargo test --workspace",
+    ]) {
+      const position = script.search(new RegExp(`^ *(\\(cd src-tauri && )?${check}`, "m"));
+      expect(position, check).toBeGreaterThan(0);
+      expect(position, check).toBeLessThan(versionChange);
+    }
+    expect(script).toContain("set -euo pipefail");
+  });
+
   it("發版腳本檢查簽章身分、更新設定與更新簽章", () => {
     const script = readFileSync("scripts/release-fork.sh", "utf8");
     expect(script).toContain('--config "$PWD/$RELEASE_CONFIG"');

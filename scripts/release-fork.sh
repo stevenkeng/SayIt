@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fork release: build, sign with the fork's self-signed certificate, check the bundle,
+# Fork release: run every test, build, sign with the fork's self-signed certificate, check the bundle,
 # then commit the version, tag, and publish a GitHub release on stevenkeng/SayIt that the
 # in-app updater reads (latest.json).
 #
@@ -87,6 +87,18 @@ for file in "$CONFIG_DIR/updater2.key" "$CONFIG_DIR/updater2.key.password" "$CON
   [[ -f "$file" ]] || die "missing $file"
 done
 
+# ── Tests: nothing is built or published when one of them fails ──
+# GitHub Actions is off in this repository, so this is the only place that always runs them.
+pnpm install --frozen-lockfile
+pnpm exec vue-tsc --noEmit
+pnpm test
+mkdir -p dist   # the Rust build needs the folder to exist
+(cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings)
+(cd src-tauri && cargo test --workspace)
+[[ -z "$(git status --porcelain)" ]] || die "the tests changed files in the tree"
+echo "✓ tests"
+# ── End of the tests ───────────────────────────────────────
+
 # ── On any failure before the commit: put the version file back, clean up ──
 COMMITTED=0
 OUT="$(mktemp -d)"
@@ -125,7 +137,6 @@ TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$CONFIG_DIR/updater2.key.password")"
 export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
 rm -rf "$BUNDLE_DIR/macos" "$BUNDLE_DIR/dmg" dist
-pnpm install --frozen-lockfile
 pnpm tauri build --bundles app --config "$PWD/$RELEASE_CONFIG"
 
 APP="$BUNDLE_DIR/macos/$APP_NAME.app"
