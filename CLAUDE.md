@@ -1,3 +1,5 @@
+@AGENTS.md
+
 # SayIt — Claude Code 專案記憶檔
 
 > Tauri v2 + Vue 3 + Rust 語音轉文字桌面應用。單人維護、有社群 PR、macOS／Windows 雙平台發版。

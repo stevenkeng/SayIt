@@ -1,0 +1,27 @@
+# SayIt Fork
+
+A personal fork of chenjackle45/SayIt: a speech-to-text desktop app (Tauri 2, Vue 3, Rust). `FORK.md` says what is different.
+`CLAUDE.md` is upstream's file. Its architecture, code rules, naming and commands apply here, and so do `.claude/rules/*.md`: read the one for the files that you change. Where they disagree with this file, this file wins.
+
+## What does not apply from upstream
+
+- The author's process: the Codex plan and implementation gates, the wait for commit approval, "do not push", the community commitments and the issue replies (`CLAUDE.md`, "閘門與 git"; `docs/development-process.md`).
+- `scripts/release.sh` and upstream's release workflow. The fork releases with `scripts/release-fork.sh`.
+
+## Commands
+
+- Checks, before a commit: `pnpm test` and `npx vue-tsc --noEmit`.
+- On the desktop, two tests fail because their tools are not installed there: `cleanup-models.test.ts` (`sqlite3`) and `sync-alignment.test.ts` (`rustc`). CI and the mini have them.
+- Rust checks, on the Mac mini only: the clippy and `cargo test` line in `CLAUDE.md`. The desktop (WSL) has no WebKit or GTK, so it cannot build the app.
+
+## Deploy
+
+- A push to `main` runs CI and publishes nothing. Push to `origin` only, never to `upstream`.
+- Release, on the mini: `scripts/release-fork.sh X.Y.Z-fork.N "notes"` (`FORK.md`, "Release"). Installed apps update from it.
+
+## Traps
+
+- The repo is public: no keys, no user data, no private paths of other projects.
+- Sync with `git merge upstream/main`, never with a rebase (`FORK.md`, "Sync with upstream").
+- Mark a fork edit in an upstream file with "Fork：". Fork-only UI goes in `src/components/fork/`.
+- `tests/unit/fork-identity.test.ts` guards the bundle ID, the name, the updater URL and key, and the keychain names. Keep the fork's values.
