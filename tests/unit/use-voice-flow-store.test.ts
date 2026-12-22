@@ -461,6 +461,89 @@ describe("useVoiceFlowStore", () => {
     store.cleanup();
   });
 
+  // Fork：錄音已經存檔，取消不能讓它從歷史消失
+  describe("轉錄後按 ESC 留下歷史記錄", () => {
+    async function recordUntil(step: "transcribe_audio" | "enhance" | "edit" | "paste_text") {
+      const pending = createDeferredPromise<unknown>();
+      const base = createMockInvokeHandler();
+      mockInvoke.mockImplementation(async (cmd: string) => {
+        if (cmd === step) return pending.promise;
+        if (cmd === "read_selection_state" && step === "edit") return { kind: "selection", text: "原選取文字" };
+        return base(cmd);
+      });
+      mockSettingsState.isEnhancementThresholdEnabled = false;
+      if (step === "enhance" || step === "edit") mockEnhanceText.mockReturnValue(pending.promise);
+      const store = useVoiceFlowStore(); await store.initialize();
+      triggerHotkeyEvent("hotkey:pressed"); await vi.waitFor(() => expect(store.status).toBe("recording"));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      triggerHotkeyEvent("hotkey:released");
+      const waitingStatus = { transcribe_audio: "transcribing", enhance: "enhancing", edit: "editing", paste_text: "enhancing" }[step];
+      await vi.waitFor(() => expect(store.status).toBe(waitingStatus));
+      if (step === "transcribe_audio" || step === "paste_text") {
+        await vi.waitFor(() => expect(mockInvoke.mock.calls.some(([cmd]) => cmd === step)).toBe(true));
+      } else await vi.waitFor(() => expect(mockEnhanceText).toHaveBeenCalled());
+      triggerHotkeyEvent("escape:pressed");
+      expect(store.status).toBe("cancelled");
+      return { store, pending };
+    }
+
+    it("轉錄中：存一筆有錄音、沒有文字的失敗記錄；晚到的結果不再存、不貼上", async () => {
+      const { store, pending } = await recordUntil("transcribe_audio");
+      expect(mockAddTranscription).toHaveBeenCalledTimes(1);
+      expect(mockAddTranscription).toHaveBeenCalledWith(expect.objectContaining({
+        status: "failed", rawText: "", audioFilePath: "/mock/recordings/test.wav", recordingDurationMs: 2500, isEditMode: false,
+      }));
+      pending.resolvePromise({ rawText: "晚到的文字", transcriptionDurationMs: 400, noSpeechProbability: 0.01 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mockAddTranscription).toHaveBeenCalledTimes(1);
+      expect(mockInvoke.mock.calls.some(([cmd]) => cmd === "paste_text")).toBe(false);
+      store.cleanup();
+    });
+
+    it("整理中：連同已經轉好的文字一起存", async () => {
+      const { store } = await recordUntil("enhance");
+      expect(mockAddTranscription).toHaveBeenCalledTimes(1);
+      const record = mockAddTranscription.mock.calls[0][0];
+      expect(record).toMatchObject({ status: "failed", audioFilePath: "/mock/recordings/test.wav", isEditMode: false, wasEnhanced: false });
+      expect(record.rawText).toBe("測試轉錄");
+      store.cleanup();
+    });
+
+    it("編輯模式中：存成編輯記錄，留著選取的文字", async () => {
+      const { store } = await recordUntil("edit");
+      expect(mockAddTranscription).toHaveBeenCalledTimes(1);
+      expect(mockAddTranscription).toHaveBeenCalledWith(expect.objectContaining({
+        status: "failed", isEditMode: true, editSourceText: "原選取文字", audioFilePath: "/mock/recordings/test.wav",
+      }));
+      store.cleanup();
+    });
+
+    it("正在貼上時按 ESC：由貼上流程存，只有一筆", async () => {
+      mockEnhanceText.mockResolvedValue({ text: "整理後的文字", usage: null });
+      const { store, pending } = await recordUntil("paste_text");
+      pending.resolvePromise(undefined);
+      await vi.waitFor(() => expect(mockAddTranscription).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mockAddTranscription).toHaveBeenCalledTimes(1);
+      store.cleanup();
+    });
+
+    it("錄音中按 ESC（還沒存檔）和完成後按 ESC：都不多存", async () => {
+      mockInvoke.mockImplementation(createMockInvokeHandler());
+      mockEnhanceText.mockResolvedValue({ text: "整理後的文字", usage: null });
+      const store = useVoiceFlowStore(); await store.initialize();
+      triggerHotkeyEvent("hotkey:pressed"); await vi.waitFor(() => expect(store.status).toBe("recording"));
+      triggerHotkeyEvent("escape:pressed");
+      expect(mockAddTranscription).not.toHaveBeenCalled();
+      triggerHotkeyEvent("hotkey:pressed"); await vi.waitFor(() => expect(store.status).toBe("recording"));
+      triggerHotkeyEvent("hotkey:released"); await vi.waitFor(() => expect(store.status).toBe("success"));
+      triggerHotkeyEvent("hotkey:pressed"); await vi.waitFor(() => expect(store.status).toBe("recording"));
+      triggerHotkeyEvent("escape:pressed");
+      expect(mockAddTranscription).toHaveBeenCalledTimes(1);
+      store.cleanup();
+    });
+  });
+
   it.each(["stop_recording", "restore_system_audio"])("取消 A 時 %s 回覆晚於 B 開始，不得接著保存或停止 B", async (deferredCommand) => {
     const pending = createDeferredPromise<unknown>();
     const base = createMockInvokeHandler();

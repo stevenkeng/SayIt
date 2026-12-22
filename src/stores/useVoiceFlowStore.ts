@@ -390,9 +390,32 @@ export const useVoiceFlowStore = defineStore("voice-flow", () => {
     });
   }
 
+  // Fork：錄音已經存檔、還沒寫進歷史。這時按 ESC 就用它補一筆，錄音才找得到、能再轉
+  let unrecordedAudio: Pick<
+    TranscriptionRecord,
+    "id" | "audioFilePath" | "recordingDurationMs" | "rawText" | "transcriptionDurationMs"
+  > | null = null;
+
+  function saveAbortedRecording() {
+    const audio = unrecordedAudio;
+    if (!audio) return;
+    // 編輯模式的語音是指令：和編輯失敗一樣存成編輯記錄
+    const isEditing = status.value === "editing";
+    void saveTranscriptionRecord(buildTranscriptionRecord({
+      ...audio,
+      processedText: null,
+      enhancementDurationMs: null,
+      wasEnhanced: false,
+      status: "failed",
+      isEditMode: isEditing,
+      editSourceText: isEditing ? editSourceText.value : null,
+    }));
+  }
+
   async function saveTranscriptionRecord(
     record: TranscriptionRecord,
   ): Promise<boolean> {
+    if (unrecordedAudio?.id === record.id) unrecordedAudio = null;
     const historyStore = useHistoryStore();
     try {
       await historyStore.addTranscription(record);
@@ -873,6 +896,8 @@ export const useVoiceFlowStore = defineStore("voice-flow", () => {
     sentAudioDurationMs?: number;
     unenhancedReason?: string;
   }) {
+    // Fork：貼上成功或失敗，下面都會存；這時按 ESC 不用再補一筆
+    unrecordedAudio = null;
     try {
       const settingsStore = useSettingsStore();
       await invoke("paste_text", {
@@ -1073,6 +1098,7 @@ export const useVoiceFlowStore = defineStore("voice-flow", () => {
 
     writeInfoLog(`useVoiceFlowStore: ESC abort from ${currentStatus}`);
     isAborted.value = true;
+    saveAbortedRecording();
     discardScreenContext();
     if (isSavingRecording.value) {
       hasUnsavedRecording.value = false;
@@ -1301,6 +1327,7 @@ export const useVoiceFlowStore = defineStore("voice-flow", () => {
             const savedPath = await invoke<string>("save_recording_file", { id: transcriptionId });
             if (stopEpoch !== recordingEpoch) return;
             audioFilePath = savedPath;
+            unrecordedAudio = { id: transcriptionId, audioFilePath, recordingDurationMs, rawText: "", transcriptionDurationMs: 0 };
             isRecording.value = true;
             hasUnsavedRecording.value = false;
             pendingSave = null;
@@ -1368,6 +1395,10 @@ export const useVoiceFlowStore = defineStore("voice-flow", () => {
 
       // #39：轉譯語言為繁中時，把 Whisper 的簡體輸出轉成繁體（落地前一次到位）
       result.rawText = applyTranscriptTextTransforms(result.rawText);
+
+      if (unrecordedAudio?.id === transcriptionId) {
+        unrecordedAudio = { ...unrecordedAudio, rawText: result.rawText, transcriptionDurationMs: result.transcriptionDurationMs };
+      }
 
       writeInfoLog(`轉錄原文: "${result.rawText}"`);
 
