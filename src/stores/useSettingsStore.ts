@@ -84,10 +84,21 @@ import {
   type SttProviderId,
   type WhisperModelId,
 } from "../lib/modelRegistry";
+import {
+  getAnthropicCatalog,
+  getAnthropicModelNotice,
+  isAnthropicCatalogStale,
+  keepSelectedModel,
+  restoreAnthropicCatalog,
+  setAnthropicCatalog,
+} from "../lib/anthropicCatalog";
+import { fetchAnthropicModels } from "../lib/anthropicModelsApi";
 
 declare const __APP_VERSION__: string;
 
 const STORE_NAME = "settings.json";
+/** Fork：Anthropic 官方模型清單的快取 */
+const ANTHROPIC_CATALOG_KEY = "anthropicModelCatalog";
 
 export const DEFAULT_ENHANCEMENT_THRESHOLD_ENABLED = false;
 export const DEFAULT_ENHANCEMENT_THRESHOLD_CHAR_COUNT = 10;
@@ -272,6 +283,7 @@ export const useSettingsStore = defineStore("settings", () => {
     const provider = selectedLlmProviderId.value;
     if (provider !== "anthropic" && provider !== "openrouter") return "unavailable";
     const rule = getClaudeThinkingRule(getApiModelName(selectedLlmModelId.value));
+    if (rule === "plain") return "unavailable";
     if (rule === "alwaysOn") return "fixedOn";
     if (rule === "alwaysOff") return "fixedOff";
     if (rule === "betweenTools" && provider === "openrouter") return "fixedOn";
@@ -458,6 +470,9 @@ export const useSettingsStore = defineStore("settings", () => {
       // OpenAI / Anthropic API keys
 
       await refreshAllApiKeys();
+
+      // Fork：先載入 Anthropic 清單，下面才認得清單上的新模型
+      setAnthropicCatalog(restoreAnthropicCatalog(await store.get<unknown>(ANTHROPIC_CATALOG_KEY)));
 
       // LLM Model ID（含 Kimi K2 遷移）
       const savedLlmModelId = await store.get<string>("llmModelId");
@@ -1024,6 +1039,33 @@ export const useSettingsStore = defineStore("settings", () => {
         extractErrorMessage(err),
       );
       throw err;
+    }
+  }
+
+  // ── Fork：Anthropic 官方模型清單 ──
+
+  const isRefreshingAnthropicModels = ref(false);
+  const anthropicModelsFetchedAt = computed(() => getAnthropicCatalog()?.fetchedAt ?? null);
+  const anthropicModelNotice = computed(() => getAnthropicModelNotice(selectedLlmModelId.value));
+
+  /** 沒有金鑰就不抓；不強制時，24 小時內抓過就沿用。失敗時丟錯，原本的清單不變 */
+  async function refreshAnthropicModels(isForced = false) {
+    const key = anthropicApiKey.value;
+    if (key === "" || isRefreshingAnthropicModels.value) return;
+    if (!isForced && !isAnthropicCatalogStale()) return;
+    isRefreshingAnthropicModels.value = true;
+    try {
+      const fetchedList = await fetchAnthropicModels(key);
+      const next = {
+        fetchedAt: Date.now(),
+        modelList: keepSelectedModel(fetchedList, selectedLlmModelId.value),
+      };
+      setAnthropicCatalog(next);
+      const store = await load(STORE_NAME);
+      await store.set(ANTHROPIC_CATALOG_KEY, next);
+      await store.save();
+    } finally {
+      isRefreshingAnthropicModels.value = false;
     }
   }
 
@@ -1808,6 +1850,7 @@ export const useSettingsStore = defineStore("settings", () => {
         savedThresholdCharCount ?? DEFAULT_ENHANCEMENT_THRESHOLD_CHAR_COUNT;
       selectedLlmProviderId.value =
         savedLlmProviderId ?? DEFAULT_LLM_PROVIDER_ID;
+      setAnthropicCatalog(restoreAnthropicCatalog(await store.get<unknown>(ANTHROPIC_CATALOG_KEY)));
       const effectiveCrossWindowModelId = getEffectiveLlmModelId(
         savedLlmModelId ?? null,
       );
@@ -1969,6 +2012,10 @@ export const useSettingsStore = defineStore("settings", () => {
     deleteApiKey,
     saveEnhancementThreshold,
     saveLlmModel,
+    isRefreshingAnthropicModels,
+    anthropicModelsFetchedAt,
+    anthropicModelNotice,
+    refreshAnthropicModels,
     saveLlmProvider,
     saveOpenaiApiKey,
     deleteOpenaiApiKey,

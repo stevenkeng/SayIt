@@ -68,6 +68,10 @@ async function bootstrap() {
 
   const settingsStore = useSettingsStore();
   await settingsStore.loadSettings(true);
+  // Fork：背景更新 Anthropic 模型清單；失敗就沿用上次的清單
+  settingsStore.refreshAnthropicModels().catch((err) => {
+    console.warn("[main-window] Anthropic model list refresh failed:", extractErrorMessage(err));
+  });
   const showMigrationNoticeOnStartup = settingsStore.migrationNoticePending;
   await settingsStore.prepareOnboarding();
   await settingsStore.initializeAutoStart();

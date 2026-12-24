@@ -33,6 +33,15 @@
         "adjustable": "끄기가 가장 빠릅니다. 켜면 모델이 먼저 생각한 뒤 정리하므로 결과가 더 좋을 수 있지만 몇 초 느려지고 토큰을 더 씁니다.",
         "fixedOn": "이 모델은 항상 사고합니다. '끄기'를 선택하면 가장 낮은 수준을 사용합니다.",
         "fixedOff": "이 모델은 사고가 항상 꺼져 있습니다 (켜면 추론 텍스트가 결과에 섞입니다)."
+      },
+      "anthropicModels": {
+        "builtin": "내장된 모델 목록을 사용 중입니다.",
+        "updatedAt": "Anthropic 모델 목록, {time} 업데이트",
+        "refresh": "목록 업데이트",
+        "failed": "모델 목록을 업데이트하지 못했습니다: {reason}",
+        "retired": "Anthropic에서 더 이상 제공하지 않는 모델입니다. 다른 모델을 선택하세요.",
+        "deprecated": "Anthropic에서 곧 종료할 모델입니다. 다른 모델을 선택하세요.",
+        "deprecatedOn": "Anthropic에서 {date}에 종료할 예정인 모델입니다. 다른 모델을 선택하세요."
       }
     }
   },

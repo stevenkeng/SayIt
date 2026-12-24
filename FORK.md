@@ -8,7 +8,7 @@ personal use and is not sent back to the upstream repository.
 | Area | Upstream | Fork |
 |------|----------|------|
 | Speech-to-text | Groq only | Groq, OpenRouter (Whisper, GPT-4o Transcribe, Nova-3, Grok STT, or any model id) or Deepgram (Nova-3, or any model id) |
-| Text cleanup | Groq, OpenAI, Anthropic, Gemini | The same, plus OpenRouter (presets or any model slug), plus Claude Sonnet 5.5 and Opus 5.5 on Anthropic |
+| Text cleanup | Groq, OpenAI, Anthropic, Gemini | The same, plus OpenRouter (presets or any model slug), plus every Claude model that Anthropic offers to the API key: the list comes from Anthropic, so a new model needs no app update |
 | Notch HUD | Fixed 40 px gap in the middle | The gap follows the real notch width, so the right side is not hidden |
 | App identity | `tw.jackle.sayit`, Developer ID | `io.github.stevenkeng.sayit`, self-signed certificate |
 | API keys | iCloud keychain group of the author's team | Local login keychain of the Mac (no iCloud sync, no iOS app) |
@@ -17,7 +17,7 @@ personal use and is not sent back to the upstream repository.
 | Issue links | Upstream issues | Issues of this repository |
 | Audio files | None | Transcribe long recordings (lectures) in parts, with an optional cleanup and the cost before and after. Each part is saved in the app's data folder (`lecture-results/`, one JSON per file) as soon as its text arrives. After a stop, a crash or an update, "Transcribe" goes on from there: the app reads the original recording again and sends only the missing parts. "View" on a saved file can send its failed parts again. Quitting or updating during a transcription asks first, then waits for the parts already sent. "Remove" and "Clear all" ask before they delete a saved result |
 | Escape during a transcription | The recording stays on disk, but History does not show it | History keeps a failed record with the recording (and the text, when it was ready), so it can be transcribed again |
-| Sync to phone | The phone apps of the upstream project | The same page. The phone apps are upstream's: they get only the Groq, OpenAI, Anthropic and Gemini keys, and they do not know the fork's models (OpenRouter, Deepgram, Claude Opus and Sonnet 5 and 5.5) |
+| Sync to phone | The phone apps of the upstream project | The same page. The phone apps are upstream's: they get only the Groq, OpenAI, Anthropic and Gemini keys, and they do not know the fork's models (OpenRouter, Deepgram, and the Claude models other than Haiku) |
 | History | One record at a time | Select many records (⌘-click, ⇧-click, ⇧↑↓, ⌘A), then "Compare models…": runs several speech or cleanup models on the same records, shows the results side by side without names, and changes a record only when you press "Use this" |
 
 The fork installs next to the upstream app; both can stay installed. On its first launch the
@@ -49,6 +49,20 @@ all". The results stay in memory only.
 
 The older command-line script (`scripts/stt-ab`) was removed on 2026-12-10. It is in the history at
 commit 854c7ba, if a test needs reference texts or a custom prompt file.
+
+## Claude model list
+
+The app reads `GET /v1/models` with the saved Anthropic key (free, no tokens): at launch and when
+Settings opens, at most once in 24 hours, or with "Update list". The result is in `settings.json`
+(`anthropicModelCatalog`). Without it, the app uses the built-in list in `forkModels.ts`.
+
+- Code: `src/lib/anthropicCatalog.ts` (list, prices), `src/lib/anthropicModelsApi.ts` (request).
+- The list also says which thinking settings a model accepts, and `thinking.ts` follows it. When a
+  model still rejects a parameter (400), the app sends the request once more with only the
+  required fields, and keeps to that for this model until the app restarts.
+- Anthropic's API gives no prices. A model that is not in `PRICE_PER_MILLION` or in the built-in
+  list works, but shows "Price unknown" and counts as $0 in the usage figures.
+- A model that Anthropic retires stays selected, and Settings asks for another choice.
 
 ## Sync with upstream
 

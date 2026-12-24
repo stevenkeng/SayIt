@@ -9,6 +9,7 @@ import {
   LLM_MODEL_LIST,
   WHISPER_MODEL_LIST,
   findLlmModelConfig,
+  getModelListByProvider,
   findWhisperModelConfig,
   getSttProviderForModel,
   isDeepgramModelId,
@@ -19,7 +20,7 @@ import {
   type WhisperModelId,
 } from "../lib/modelRegistry";
 import { getProviderIdForModel } from "../lib/llmProvider";
-import { getClaudeThinkingRule } from "../lib/thinking";
+import { getClaudeThinkingRule, isThinkingUnavoidable } from "../lib/thinking";
 import { enhanceWithAnomalyGuard } from "../lib/enhancer";
 import { applyTranscriptTextTransforms } from "../lib/transcriptTextTransforms";
 import { detectHallucination } from "../lib/hallucinationDetector";
@@ -193,7 +194,10 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
   function modelOptionsFor(forKind: CompareKind): CompareModelOption[] {
     const presetIdList: string[] = forKind === "stt"
       ? WHISPER_MODEL_LIST.map((model) => model.id)
-      : LLM_MODEL_LIST.map((model) => model.id);
+      : [
+          ...LLM_MODEL_LIST.filter((model) => model.providerId !== "anthropic"),
+          ...getModelListByProvider("anthropic"),
+        ].map((model) => model.id);
     const current = currentModelId(forKind);
     const idList = [...presetIdList, ...customModelIdList.value[forKind]];
     if (!idList.includes(current)) idList.unshift(current);
@@ -269,9 +273,8 @@ export const useForkModelCompareStore = defineStore("forkModelCompare", () => {
   function willThink(modelId: string): boolean {
     const provider = getProviderIdForModel(modelId);
     if (provider !== "anthropic" && provider !== "openrouter") return false;
-    const rule = getClaudeThinkingRule(getApiModelName(modelId));
-    if (rule === "alwaysOn" || (rule === "betweenTools" && provider === "openrouter")) return true;
-    return rule !== "alwaysOff" && settingsStore.llmThinkingLevel !== "off";
+    if (isThinkingUnavoidable(modelId, provider === "openrouter")) return true;
+    return getClaudeThinkingRule(getApiModelName(modelId)) !== "alwaysOff" && settingsStore.llmThinkingLevel !== "off";
   }
 
   /** 潤稿的 token 用字數估計（中文約一字一 token）：輸入＝提示詞＋原文，輸出＝原文長度；會思考的模型算價格未知 */

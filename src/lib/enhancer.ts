@@ -9,7 +9,8 @@ import {
   getDefaultMaxTokens,
   type LlmChatRequest,
 } from "./llmProvider";
-import type { RequestThinkingLevel, ThinkingLevel } from "./thinking";
+import { isAnthropicParameterRejection, type RequestThinkingLevel, type ThinkingLevel } from "./thinking";
+import { markPlainRequestModel, needsPlainRequest } from "./anthropicCatalog";
 import { getMinimalPromptForLocale, type PromptLocale } from "../i18n/prompts";
 import { buildEnhanceMessages, stripTranscriptTags } from "./enhanceMessages";
 
@@ -153,7 +154,8 @@ export async function enhanceText(
     throw new Error("API Key not configured");
   }
   const resolvedApiKey = apiKey;
-  const providerId = getProviderIdForModel(options?.modelId ?? DEFAULT_LLM_MODEL_ID);
+  const requestedModelId = options?.modelId ?? DEFAULT_LLM_MODEL_ID;
+  const providerId = getProviderIdForModel(requestedModelId);
 
   const send = (thinking: RequestThinkingLevel) => {
     const { modelId, url, init } = buildEnhanceRequest(rawText, resolvedApiKey, options, thinking);
@@ -181,6 +183,15 @@ export async function enhanceText(
     if (providerId === "openrouter" && thinking === "off" && isReasoningRejection(response.status, errorBody)) {
       // 這個模型一定要思考：改用最低強度重送一次
       response = await send("minimal");
+      errorBody = response.ok ? "" : await readErrorBody(response);
+    } else if (
+      providerId === "anthropic" &&
+      !needsPlainRequest(requestedModelId) &&
+      isAnthropicParameterRejection(response.status, errorBody)
+    ) {
+      // 新模型不收我們附加的參數：記住這個模型，只送必要欄位重試一次
+      markPlainRequestModel(requestedModelId);
+      response = await send(thinking);
       errorBody = response.ok ? "" : await readErrorBody(response);
     }
     if (!response.ok) {

@@ -46,6 +46,8 @@ vi.mock("../../src/stores/useSettingsStore", () => ({
     get migrationNoticePending() { return h.settings.migrationNoticePending; },
     get isStartHiddenEnabled() { return h.settings.isStartHiddenEnabled; },
     isRecordingAutoCleanupEnabled: false,
+    // Fork：啟動時背景更新 Anthropic 模型清單；失敗不能擋住啟動
+    refreshAnthropicModels: vi.fn().mockRejectedValue(new Error("offline")),
   }),
 }));
 vi.mock("../../src/stores/useHistoryStore", () => ({

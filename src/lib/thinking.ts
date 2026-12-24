@@ -1,5 +1,6 @@
 // Fork：AI 整理的思考強度與 Claude 5.x 的思考規則（獨立檔：store 用到，不受 llmProvider 的測試替身影響）
 import { getApiModelName } from "./modelRegistry";
+import { findAnthropicCatalogModel, needsPlainRequest } from "./anthropicCatalog";
 
 /** Fork：設定頁的思考強度。"off" 最快；不能關思考的模型改用最低強度 */
 export type ThinkingLevel = "off" | "low" | "medium" | "high";
@@ -12,22 +13,43 @@ export function isThinkingLevel(value: unknown): value is ThinkingLevel {
 }
 
 /**
- * Claude 5.x 的思考規則（2026-12 官方文件）：
- * - alwaysOn：Opus 5.5 不能關思考，只能調 effort（送 disabled 回 400）
+ * Claude 的思考規則。先看官方清單（anthropicCatalog）說模型接受什麼；清單裡沒有才看名稱：
+ * - alwaysOn：Opus 5.5、5.6 世代與更新的模型不能關思考，只能調 effort（送 disabled 回 400）
  * - betweenTools：Sonnet 5.5 關思考要送 {type: "between_tools"}（送 disabled 回 400）
  * - alwaysOff：Haiku 5.x 開思考時推理文字會混進回答（2026-11-13 原作者實測），一律關閉
  * - optional：Opus 5、Sonnet 5 可用 disabled 關閉（effort 要在 high 以下）
+ * - plain：拒絕過附加參數的模型，只送必要欄位
+ * - null：4.5 以前的模型，不帶思考參數、可以送 temperature
  * 直連 id（claude-opus-5-5）與 OpenRouter slug（anthropic/claude-opus-5.5）都適用。
  */
-export type ClaudeThinkingRule = "alwaysOn" | "betweenTools" | "alwaysOff" | "optional";
+export type ClaudeThinkingRule = "alwaysOn" | "betweenTools" | "alwaysOff" | "optional" | "plain";
 
 export function getClaudeThinkingRule(apiModelName: string): ClaudeThinkingRule | null {
   const name = apiModelName.replace(/^anthropic\//, "").replace(/\./g, "-");
-  if (/^claude-opus-5-5(-|$)/.test(name)) return "alwaysOn";
+  // 只看直連的 id：OpenRouter 有自己的參數格式
+  if (needsPlainRequest(apiModelName)) return "plain";
+  const supported = findAnthropicCatalogModel(name)?.thinking;
+  if (/^claude-haiku-5(-|$)/.test(name) && supported?.disabled !== false) return "alwaysOff";
+  if (supported) {
+    if (!supported.adaptive) return null;
+    if (supported.disabled) return "optional";
+    return supported.betweenTools ? "betweenTools" : "alwaysOn";
+  }
   if (/^claude-sonnet-5-5(-|$)/.test(name)) return "betweenTools";
-  if (/^claude-haiku-5(-|$)/.test(name)) return "alwaysOff";
-  if (/^claude-(opus|sonnet)-5(-|$)/.test(name)) return "optional";
-  return null;
+  if (/^claude-(opus|sonnet)-5(-\d{8})?$/.test(name)) return "optional";
+  if (!name.startsWith("claude-") || /^claude-(3|(opus|sonnet|haiku)-4)(-|$)/.test(name)) return null;
+  return "alwaysOn";
+}
+
+/** 一定會思考的模型：思考 token 照輸出計費，費用估不出來 */
+export function isThinkingUnavoidable(model: string, isOpenRouter: boolean): boolean {
+  const rule = getClaudeThinkingRule(getApiModelName(model));
+  return rule === "alwaysOn" || rule === "plain" || (rule === "betweenTools" && isOpenRouter);
+}
+
+/** 400 而且錯誤提到我們附加的參數：這個模型不收，改送必要欄位（餘額不足也是 400，不能算） */
+export function isAnthropicParameterRejection(status: number, body: string): boolean {
+  return status === 400 && /thinking|effort|temperature|output_config|fallback/i.test(body);
 }
 
 export function claudeEffort(thinking: RequestThinkingLevel): "low" | "medium" | "high" {

@@ -9,6 +9,7 @@ import {
   type ForkWhisperModelId,
   type SttProviderId,
 } from "./forkModels";
+import { withAnthropicCatalog } from "./anthropicCatalog";
 
 export * from "./forkModels";
 
@@ -289,7 +290,9 @@ export function getDefaultWhisperModelIdForProvider(
 export function getModelListByProvider(
   providerId: LlmProviderId,
 ): LlmModelConfig[] {
-  return LLM_MODEL_LIST.filter((m) => m.providerId === providerId);
+  const list = LLM_MODEL_LIST.filter((m) => m.providerId === providerId);
+  // Fork：Anthropic 用官方的即時清單
+  return providerId === "anthropic" ? withAnthropicCatalog(list) : list;
 }
 
 export function getDefaultModelIdForProvider(

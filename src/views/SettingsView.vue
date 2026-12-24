@@ -51,6 +51,7 @@ import {
   type WhisperModelId,
 } from "../lib/modelRegistry";
 import ForkProviderKeyField from "@/components/fork/ForkProviderKeyField.vue";
+import ForkAnthropicModelStatus from "@/components/fork/ForkAnthropicModelStatus.vue";
 import ForkCustomModelInput from "@/components/fork/ForkCustomModelInput.vue";
 import ForkSttProviderSection from "@/components/fork/ForkSttProviderSection.vue";
 import { LLM_PROVIDER_LIST, findProviderConfig } from "../lib/llmProvider";
@@ -611,7 +612,11 @@ const llmModelDescription = computed(() => {
   const config = findLlmModelConfig(settingsStore.selectedLlmModelId);
   if (!config) return "";
   const tpsInfo = config.speedTps > 0 ? `${config.speedTps} TPS · ` : "";
-  const base = `${tpsInfo}$${config.inputCostPerMillion}/$${config.outputCostPerMillion} per M tokens`;
+  // Fork：動態清單與自訂模型可能沒有價格資料
+  const hasPrice = config.inputCostPerMillion > 0 || config.outputCostPerMillion > 0;
+  const base = hasPrice
+    ? `${tpsInfo}$${config.inputCostPerMillion}/$${config.outputCostPerMillion} per M tokens`
+    : t("forkCompare.priceUnknown");
   // gh-71：免費專案選到沒額度的模型會直接 429，事前把付費狀態講清楚
   if (config.freeTier === "none") return `${base} · ${t("settings.model.paidOnlyHint")}`;
   if (config.freeTier === "limited") return `${base} · ${t("settings.model.limitedFreeHint")}`;
@@ -1787,6 +1792,7 @@ onBeforeUnmount(() => {
             </Select>
             <p class="text-xs text-muted-foreground">{{ llmModelDescription }}</p>
           </div>
+          <ForkAnthropicModelStatus v-if="settingsStore.selectedLlmProviderId === 'anthropic'" />
           <ForkCustomModelInput
             v-if="settingsStore.selectedLlmProviderId === 'openrouter'"
             input-id="llm-custom-model"

@@ -2,6 +2,7 @@
 // 從上游 merge 時不會衝突。這個檔案不能 import modelRegistry 的值（只能 import type），不然會循環載入。
 import type { SupportedLocale, TranscriptionLocale } from "../i18n/languageConfig";
 import type { LlmModelConfig, LlmProviderId, WhisperModelConfig } from "./modelRegistry";
+import { anthropicModelConfig, type AnthropicModelId } from "./anthropicCatalog";
 
 // ── 以 model id 前綴標示服務 ─────────────────────────
 // OpenRouter 可用任何模型 slug（LLM 與語音轉錄共用一把金鑰）；Deepgram 只做語音轉錄。
@@ -58,12 +59,7 @@ export function getSttProviderForModel(id: string): SttProviderId {
   return "groq";
 }
 
-export type ForkLlmModelId =
-  | "claude-sonnet-5-5"
-  | "claude-opus-5-5"
-  | "claude-opus-5"
-  | "claude-sonnet-5"
-  | OpenRouterModelId;
+export type ForkLlmModelId = AnthropicModelId | OpenRouterModelId;
 
 export type ForkWhisperModelId = OpenRouterModelId | DeepgramModelId;
 
@@ -71,6 +67,7 @@ export type ForkWhisperModelId = OpenRouterModelId | DeepgramModelId;
 
 export const FORK_LLM_MODEL_LIST: LlmModelConfig[] = [
   // ── Anthropic（付費）──
+  // 還沒抓到官方清單時（沒有網路、剛裝好）才靠這幾個；新模型由 anthropicCatalog.ts 自動帶入，不用加在這裡
   {
     id: "claude-sonnet-5-5",
     providerId: "anthropic",
@@ -158,9 +155,9 @@ function openRouterPreset(
   };
 }
 
-/** 清單外的 OpenRouter slug：價格未知，顯示 0 */
+/** 清單外的模型：Anthropic 官方清單上的，或任何 OpenRouter slug（價格未知時是 0） */
 export function customLlmModelConfig(id: string): LlmModelConfig | undefined {
-  if (!isOpenRouterModelId(id)) return undefined;
+  if (!isOpenRouterModelId(id)) return anthropicModelConfig(id);
   return {
     id,
     providerId: "openrouter",

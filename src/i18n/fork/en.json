@@ -33,6 +33,15 @@
         "adjustable": "Off is fastest. When on, the model thinks before it cleans up the text: the result can be better, but it takes a few seconds more and uses more tokens.",
         "fixedOn": "This model always thinks: Off uses the lowest level.",
         "fixedOff": "Thinking is always off for this model (its reasoning text would mix into the result)."
+      },
+      "anthropicModels": {
+        "builtin": "Using the built-in model list.",
+        "updatedAt": "Model list from Anthropic, updated {time}",
+        "refresh": "Update list",
+        "failed": "Could not update the model list: {reason}",
+        "retired": "Anthropic no longer offers this model. Choose another one.",
+        "deprecated": "Anthropic will retire this model soon. Choose another one.",
+        "deprecatedOn": "Anthropic plans to retire this model on {date}. Choose another one."
       }
     }
   },

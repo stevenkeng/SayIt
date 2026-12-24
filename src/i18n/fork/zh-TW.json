@@ -33,6 +33,15 @@
         "adjustable": "關閉最快。開啟後模型先思考再整理，結果可能較好，但會慢幾秒、多用一些 token。",
         "fixedOn": "這個模型一定會思考：選「關閉」時用最低強度。",
         "fixedOff": "這個模型一律不思考（開啟時推理文字會混進結果）。"
+      },
+      "anthropicModels": {
+        "builtin": "目前用內建的模型清單。",
+        "updatedAt": "模型清單來自 Anthropic，{time} 更新",
+        "refresh": "更新清單",
+        "failed": "無法更新模型清單：{reason}",
+        "retired": "Anthropic 已不提供這個模型，請改選其他模型。",
+        "deprecated": "Anthropic 即將停用這個模型，請改選其他模型。",
+        "deprecatedOn": "Anthropic 預計在 {date} 停用這個模型，請改選其他模型。"
       }
     }
   },

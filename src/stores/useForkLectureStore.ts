@@ -15,10 +15,9 @@ import {
   OPENROUTER_MODEL_PREFIX,
   findLlmModelConfig,
   findWhisperModelConfig,
-  getApiModelName,
   getSttProviderForModel,
 } from "../lib/modelRegistry";
-import { getClaudeThinkingRule } from "../lib/thinking";
+import { isThinkingUnavoidable } from "../lib/thinking";
 import { getDefaultMaxTokens, getProviderIdForModel } from "../lib/llmProvider";
 import { enhanceText } from "../lib/enhancer";
 import { applyTranscriptTextTransforms } from "../lib/transcriptTextTransforms";
@@ -498,8 +497,7 @@ export const useForkLectureStore = defineStore("forkLecture", () => {
   function willThink(modelId: string): boolean {
     const provider = getProviderIdForModel(modelId);
     if (provider !== "anthropic" && provider !== "openrouter") return false;
-    const rule = getClaudeThinkingRule(getApiModelName(modelId));
-    return rule === "alwaysOn" || (rule === "betweenTools" && provider === "openrouter");
+    return isThinkingUnavoidable(modelId, provider === "openrouter");
   }
 
   function addSttSpend(file: LectureFile, modelId: string, ms: number) {

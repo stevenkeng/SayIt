@@ -1,5 +1,6 @@
 import type { LlmProviderId } from "./modelRegistry";
 import { findLlmModelConfig, getApiModelName } from "./modelRegistry";
+import { isAnthropicModelId } from "./anthropicCatalog";
 import {
   applyOpenRouterReasoning,
   claudeEffort,
@@ -71,9 +72,9 @@ const PROVIDER_TIMEOUT_MS: Record<LlmProviderId, number> = {
   openrouter: 30_000,
 };
 
-// Fork：Sonnet／Opus 等級的模型一定會先思考，非串流請求要等整段完成，長段落 30 秒不夠
+// Fork：Haiku 以外的 Claude 多半會先思考，非串流請求要等整段完成，長段落 30 秒不夠
 const SLOW_MODEL_TIMEOUT_MS = 60_000;
-const SLOW_MODEL_PATTERN = /^(claude-(sonnet|opus)-|openrouter:anthropic\/claude-(sonnet|opus)-)/;
+const SLOW_MODEL_PATTERN = /^(openrouter:anthropic\/)?claude-(?!haiku)/;
 
 export function getProviderTimeout(
   providerId: LlmProviderId,
@@ -137,7 +138,8 @@ export interface LlmChatResult {
 // ── Provider-aware fetch 組裝 ─────────────────────────────
 
 export function getProviderIdForModel(modelId: string): LlmProviderId {
-  return findLlmModelConfig(modelId)?.providerId ?? "groq";
+  // Fork：查不到設定的 Claude 也不能落到 Groq，否則 Anthropic 的請求會送錯服務
+  return findLlmModelConfig(modelId)?.providerId ?? (isAnthropicModelId(modelId) ? "anthropic" : "groq");
 }
 
 export function buildFetchParams(
@@ -244,7 +246,9 @@ function buildAnthropicFetchParams(
   const thinking = request.thinking ?? "off";
   const rule = getClaudeThinkingRule(request.model);
   let isThinking = false;
-  if (rule === "alwaysOn") {
+  if (rule === "plain") {
+    isThinking = true;
+  } else if (rule === "alwaysOn") {
     body.output_config = { effort: claudeEffort(thinking) };
     isThinking = true;
   } else if (rule === "betweenTools") {
