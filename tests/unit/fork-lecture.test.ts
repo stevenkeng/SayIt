@@ -1338,9 +1338,8 @@ describe("useForkLectureStore: resume", () => {
 
   it("keeps the parts of a preview that was stopped", async () => {
     const disk = fakeDisk();
-    let store: ReturnType<typeof useForkLectureStore>;
     routeInvoke({ [FIRST]: () => { store.stop(); return transcription("停止時才回來。"); } }, disk.handlers);
-    store = await startStore();
+    const store = await startStore();
     const file = await addOne(store);
     store.setPreviewRange(file.id, 0, 6 * MINUTE);
     expect(await store.runPreview(file.id)).toBeNull();
